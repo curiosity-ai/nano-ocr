@@ -54,7 +54,35 @@ public static class CvResize
     }
 
     /// <summary>
-    /// <see cref="Resize"/> into an existing image of the target size (a pooled one, say); every
+    /// Resizes a BGR image. OpenCV's linear and area kernels treat each channel of an interleaved
+    /// image on its own with the same tables (<c>xofs[dx·cn + k] = sx·cn + k</c>), so this resizes
+    /// the three planes and interleaves them; the bytes are those of <c>cv2.resize</c> on the colour image.
+    /// </summary>
+    public static BgrImage Resize(BgrImage src, int width, int height, Interpolation interpolation)
+    {
+        if (width == src.Width && height == src.Height)
+        {
+            return src.Clone();
+        }
+
+        var planes = new GrayImage[3];
+        Parallelism.For(3, (long)src.Width * src.Height * 3, (c0, c1) =>
+        {
+            for (int c = c0; c < c1; c++)
+            {
+                GrayImage plane = GrayImage.Rent(src.Width, src.Height);
+                src.ExtractPlane(c, plane.Pixels);
+                var o = new GrayImage(width, height);
+                ResizeInto(plane, o, interpolation);
+                plane.Return();
+                planes[c] = o;
+            }
+        });
+        return BgrImage.FromPlanes(planes[0], planes[1], planes[2]);
+    }
+
+    /// <summary>
+    /// <see cref="Resize(GrayImage, int, int, Interpolation)"/> into an existing image of the target size (a pooled one, say); every
     /// pixel of <paramref name="dst"/> is written.
     /// </summary>
     internal static void ResizeInto(GrayImage src, GrayImage dst, Interpolation interpolation)

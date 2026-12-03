@@ -84,7 +84,7 @@ public sealed class SumoModels
     public static async Task<SumoModels> LoadAsync(string? cacheFolder = null, HttpClient? http = null, CancellationToken cancel = default)
     {
         var downloader = new HuggingFaceDownloader(Repository, Revision, cacheFolder, http);
-        string folder = await downloader.EnsureAsync(Files, cancel).ConfigureAwait(false);
+        string folder = await downloader.EnsureAsync(Files.Select(f => (f.Path, (string?)f.Sha256)), cancel).ConfigureAwait(false);
         return FromFolder(Path.Combine(folder, "sumoocr", "models"));
     }
 }
