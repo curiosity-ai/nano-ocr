@@ -255,6 +255,35 @@ public class SumoImagingParityTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>
+    /// <c>resize(INTER_CUBIC)</c> to the line height (<c>read_line</c>): OpenCV's own kernel byte for
+    /// byte; IPP, which the wheels run for 8-bit cubic resizes, within one level.
+    /// </summary>
+    [Fact]
+    public void CubicResizeMatchesOpenCv()
+    {
+        long bytes = 0, ippDiff = 0;
+        foreach (string k in Keys("cub.src."))
+        {
+            NpyArray src = Data["cub.src." + k];
+            NpyArray want = Data["cub.cv." + k];
+            int cn = src.Shape.Length == 3 ? 3 : 1;
+            byte[] got = CvResize.Cubic(src.Bytes(), src.Shape[1], src.Shape[0], cn, want.Shape[1], want.Shape[0]);
+            Assert.True(want.Bytes().AsSpan().SequenceEqual(got), $"cubic {k} ({src.Shape[1]}x{src.Shape[0]}x{cn} -> {want.Shape[1]}x{want.Shape[0]})");
+            byte[] ipp = Data["cub.ipp." + k].Bytes();
+            for (int i = 0; i < ipp.Length; i++)
+            {
+                int e = Math.Abs(ipp[i] - got[i]);
+                Assert.True(e <= 1, $"cubic {k}: IPP differs by {e}");
+                ippDiff += e;
+            }
+
+            bytes += ipp.Length;
+        }
+
+        output.WriteLine($"cubic: OpenCV's kernel identical; IPP differs on {ippDiff} of {bytes} bytes, by one");
+    }
+
     [Fact]
     public void BlobMatchesOpenCv()
     {

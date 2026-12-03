@@ -969,7 +969,8 @@ internal sealed class FBinaryStep(bool mul, float[]? constant) : Step
 /// and the tail), then a division by H·W. The detector's squeeze-excite means feed a
 /// requantization, so a different order would move bytes.
 /// </summary>
-internal sealed class FMeanStep(bool overWidth, bool keepDims) : Step
+/// <remarks>With <c>sequential</c>, ONNX Runtime's order at <c>ORT_ENABLE_ALL</c> instead (<see cref="MeanOrder.All"/>).</remarks>
+internal sealed class FMeanStep(bool overWidth, bool keepDims, bool sequential = false) : Step
 {
     public override string Kind => "Mean";
 
@@ -982,6 +983,24 @@ internal sealed class FMeanStep(bool overWidth, bool keepDims) : Step
         {
             QValue o = QValue.Floats(keepDims ? [n, c, 1, 1] : [n, c], true);
             int hw = h * w;
+            if (sequential)
+            {
+                // Channels-last rows of c values: each lane accumulates its channel in pixel order.
+                for (int img = 0; img < n; img++)
+                {
+                    Span<float> d = o.F.AsSpan(img * c, c);
+                    s.AsSpan(img * hw * c, c).CopyTo(d);
+                    for (int p = 1; p < hw; p++)
+                    {
+                        TensorPrimitives.Add(d, s.AsSpan((img * hw + p) * c, c), d);
+                    }
+
+                    TensorPrimitives.Divide(d, (float)hw, d);
+                }
+
+                return o;
+            }
+
             Parallelism.For(n * c, (long)n * c * hw, (b, e) =>
             {
                 for (int i = b; i < e; i++)

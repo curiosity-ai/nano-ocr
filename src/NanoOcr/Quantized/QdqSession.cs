@@ -2,6 +2,24 @@ using NanoOcr.Onnx;
 
 namespace NanoOcr.Quantized;
 
+/// <summary>Which summation order float means follow (<see cref="QdqSession"/>).</summary>
+public enum MeanOrder
+{
+    /// <summary>
+    /// <c>ORT_ENABLE_EXTENDED</c>: <c>ReduceMean</c> over the last two axes of an NCHW tensor,
+    /// Eigen's vectorized sum of each channel's row.
+    /// </summary>
+    Extended,
+
+    /// <summary>
+    /// <c>ORT_ENABLE_ALL</c> (ONNX Runtime's default): the NHWC transformer turns the quantized
+    /// convolutions channels-last and the <c>ReduceMean</c> between them reduces axes 1 and 2, which
+    /// ORT does row by row (<c>FastReduceRK</c>): each channel's values added in pixel order, then
+    /// divided by the count.
+    /// </summary>
+    All,
+}
+
 /// <summary>
 /// Runs an INT8 QDQ ONNX model (QuantizeLinear / DequantizeLinear around float operators, as
 /// ONNX Runtime's quantization tools write them) the way ONNX Runtime's CPU provider does after its
@@ -33,9 +51,16 @@ public sealed class QdqSession
     /// convolutions before them and computes <c>Q(Mul(x, gate))</c> and <c>Q(Concat(…))</c> straight
     /// from bytes — the same bytes; off keeps every tensor ONNX Runtime has observable.
     /// </summary>
-    public QdqSession(OnnxModel model, bool fuse = true)
+    /// <param name="model">The QDQ model.</param>
+    /// <param name="fuse">Fold table steps into the operations around them (no change to any value).</param>
+    /// <param name="means">
+    /// How float means over H·W are summed: ONNX Runtime's order at <c>ORT_ENABLE_EXTENDED</c> (the
+    /// graph as written) or at its default <c>ORT_ENABLE_ALL</c>, where the layout pass makes the
+    /// tensors channels-last (see <see cref="MeanOrder"/>).
+    /// </param>
+    public QdqSession(OnnxModel model, bool fuse = true, MeanOrder means = MeanOrder.Extended)
     {
-        var c = new Compiler(model, fuse);
+        var c = new Compiler(model, fuse, means);
         c.Compile();
         List<Step> steps = c.Steps;
         if (fuse)
@@ -257,7 +282,7 @@ public sealed class QdqSession
         public int Materialized = -1;
     }
 
-    private sealed class Compiler(OnnxModel model, bool fuse)
+    private sealed class Compiler(OnnxModel model, bool fuse, MeanOrder means)
     {
         private readonly OnnxGraph _g = model.Graph;
         private readonly Dictionary<string, Sym> _syms = new(StringComparer.Ordinal);
@@ -713,7 +738,7 @@ public sealed class QdqSession
                 return;
             }
 
-            _syms[o] = new SRun(Emit(new FMeanStep(overWidth, keep), o, FloatSlot(x, n.Inputs[0])), false);
+            _syms[o] = new SRun(Emit(new FMeanStep(overWidth, keep, overWidth && means == MeanOrder.All), o, FloatSlot(x, n.Inputs[0])), false);
         }
 
         private void MaxPool(OnnxNode n)

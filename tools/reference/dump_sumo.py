@@ -9,8 +9,10 @@ layers   tests/data/reference/sumo/layers/<det|rec>.npz/.json: every tensor ONNX
          by crop_line). Bytes are stored as uint8, so the C# test can demand equality.
 imaging  tests/data/reference/sumo/imaging/: OpenCV's findContours, minAreaRect/boxPoints,
          fillPoly, warpPerspective, getPerspectiveTransform and resize on the shapes the pipeline uses.
-pipeline tests/data/reference/sumo/pipeline/<doc>.json: per document the detector input size, the
-         quads, the crops' sizes, every line's recognition, and the final lines.
+pipeline tests/data/reference/sumo/pipeline/<doc>.npz: per page (the test pages, the invoice turned
+         90 / 180 / 270 degrees, a gray and a shrunken JPEG copy) the decoded image, every detector
+         run (input size, probability map, DB quads, scaled quads), the final quads, crops, every
+         recognizer call (input crop, softmax), the levelled boxes, the reading order and the lines.
 
 The layer dump runs the graph ONNX Runtime optimized at ORT_ENABLE_EXTENDED (its QDQ fusions, without
 the NCHWc / NHWC layout changes of ORT_ENABLE_ALL, which move no integer), with every value exposed
@@ -234,6 +236,23 @@ def dump_imaging(models: Path, out: Path) -> None:
         a[f"rs.src.{k}"] = img
         a[f"rs.lin.{k}"] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
         a[f"rs.area.{k}"] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+    # read_line's INTER_CUBIC to the line height: short crops of the pages, gray and colour, with
+    # IPP (what the wheels run for 8-bit cubic) and without (OpenCV's own kernel, which the port is).
+    pages = [cv2.imread(str(DOCS / n), cv2.IMREAD_COLOR) for n in ("sumo/invoice.png", "page_two_column.png")]
+    for k in range(40):
+        src = pages[k % 2]
+        h = int(rng.integers(6, 40))
+        w = int(rng.integers(3, 400))
+        y, x = int(rng.integers(0, src.shape[0] - h)), int(rng.integers(0, src.shape[1] - w))
+        img = np.ascontiguousarray(src[y:y + h, x:x + w])
+        if k % 5 == 4:
+            img = np.ascontiguousarray(img[:, :, 1])
+        size = (max(1, int(round(w * 40 / float(h)))), 40)
+        a[f"cub.src.{k}"] = img
+        a[f"cub.ipp.{k}"] = cv2.resize(img, size, interpolation=cv2.INTER_CUBIC)
+        cv2.ipp.setUseIPP(False)
+        a[f"cub.cv.{k}"] = cv2.resize(img, size, interpolation=cv2.INTER_CUBIC)
+        cv2.ipp.setUseIPP(True)
     from sumoocr.det import det_input_size, preprocess
     h, w = page.shape[:2]
     nh, nw = det_input_size(h, w, ocr._det_scale(h, w), ocr.max_det_pixels)
@@ -243,8 +262,129 @@ def dump_imaging(models: Path, out: Path) -> None:
     print(f"imaging: {len(a)} arrays, {sum(v.nbytes for v in a.values()) / 1e6:.1f} MB")
 
 
-def dump_pipeline(models: Path, out: Path) -> None:  # filled in below
-    raise NotImplementedError
+def _pipeline_pages():
+    """(name, BGR image) for the pipeline dump: decoded here, stored, so both sides start alike."""
+    def read(name):
+        return cv2.imread(str(DOCS / name), cv2.IMREAD_COLOR)
+
+    inv, tc = read("sumo/invoice.png"), read("page_two_column.png")
+    _, jpg = cv2.imencode(".jpg", cv2.resize(tc, None, fx=0.45, fy=0.45, interpolation=cv2.INTER_AREA),
+                          [cv2.IMWRITE_JPEG_QUALITY, 80])
+    yield "invoice", inv
+    yield "invoice_r90", cv2.rotate(inv, cv2.ROTATE_90_CLOCKWISE)
+    yield "invoice_r180", cv2.rotate(inv, cv2.ROTATE_180)
+    yield "invoice_r270", cv2.rotate(inv, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    for n in ("two_column", "skewed", "rotated", "chinese", "math"):
+        yield n, read(f"page_{n}.png")
+    yield "two_column_gray", cv2.cvtColor(cv2.cvtColor(tc, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    yield "two_column_small", cv2.imdecode(jpg, cv2.IMREAD_COLOR)
+
+
+def dump_pipeline(models: Path, out: Path) -> None:
+    """Runs SumoOCR.__call__ on each page with its stages wrapped, recording what each computes."""
+    import sumoocr.ocr as so
+
+    out.mkdir(parents=True, exist_ok=True)
+    ocr = so.SumoOCR(model_dir=str(models))
+    rec_calls, det_calls = [], []
+    det_model, rec_model = ocr.det, ocr.rec
+
+    def det(x):
+        p = det_model(x)
+        det_calls.append({"prob": p[0, 0].copy()})
+        return p
+
+    # The recognizer at ORT_ENABLE_EXTENDED too: the graph the layer tests pin, a measure of how far
+    # ONNX Runtime's own two optimization levels read alike.
+    so_ext = ort.SessionOptions()
+    so_ext.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
+    rec_ext = ort.InferenceSession(str(models / "rec.onnx"), so_ext, providers=["CPUExecutionProvider"])
+
+    def rec(x):
+        p = rec_model(x)
+        (text, mean, mn), = ocr.decoder(p, [p.shape[1]])
+        pe = rec_ext.run(None, {"x": x})[0]
+        (te, me, _), = ocr.decoder(pe, [pe.shape[1]])
+        rec_calls.append((x.copy(), p.copy(), text, mean, mn, te, me, float(np.abs(pe - p).max())))
+        return p
+
+    db = so.db_postprocess
+
+    def db_post(prob, *args, **kw):
+        quads, scores = db(prob, *args, **kw)
+        det_calls[-1]["quads"] = np.array(quads, np.float32).reshape(-1, 4, 2)
+        det_calls[-1]["scores"] = np.array(scores, np.float64)
+        return quads, scores
+
+    detect_at = ocr._detect_at
+
+    def det_at(img, scale):
+        o, nh, nw = detect_at(img, scale)
+        det_calls[-1]["size"] = np.array([nh, nw, img.shape[0], img.shape[1]], np.int32)
+        det_calls[-1]["scale"] = np.array([scale], np.float64)
+        det_calls[-1]["out"] = np.array(o, np.float32).reshape(-1, 4, 2)
+        return o, nh, nw
+
+    last = {}
+    crops_f = ocr._crops
+
+    def crops(img, quads):
+        c, keep = crops_f(img, quads)
+        last["quads"], last["crops"], last["keep"] = [np.asarray(q, np.float32) for q in quads], c, keep
+        return c, keep
+
+    lq, sro, rotate = so.level_quads, so.sort_reading_order, so._rotate
+
+    def turn(img, deg):
+        last["rot"] = deg  # each turn starts from the input image
+        return rotate(img, deg)
+
+    def level(quads, g):
+        r = lq(quads, g)
+        last["level_in"], last["level_out"] = np.array(quads, np.float32).reshape(-1, 4, 2), np.array(r, np.float32).reshape(-1, 4, 2)
+        return r
+
+    def order(quads):
+        r = sro(quads)
+        last["order_in"], last["order"] = np.array(quads, np.float32).reshape(-1, 4, 2), np.array(r, np.int32)
+        return r
+
+    ocr.det, ocr.rec, ocr._detect_at, ocr._crops = det, rec, det_at, crops
+    so.db_postprocess, so.level_quads, so.sort_reading_order, so._rotate = db_post, level, order, turn
+    for name, img in _pipeline_pages():
+        rec_calls.clear()
+        det_calls.clear()
+        last.clear()
+        lines = ocr(img.copy())
+        a = {"img": img}
+        for k, d in enumerate(det_calls):
+            for key, v in d.items():
+                a[f"det.{k}.{key}"] = v
+        a["det.count"] = np.array([len(det_calls)], np.int32)
+        a["quads"] = np.array(last["quads"], np.float32).reshape(-1, 4, 2)
+        a["keep"] = np.array(last["keep"], np.int32)
+        a["rot"] = np.array([last.get("rot", 0)], np.int32)
+        for k, c in enumerate(last["crops"]):
+            a[f"crop.{k}"] = c
+        for k, (x, p, text, mean, mn, te, me, dp) in enumerate(rec_calls):
+            a[f"rec.{k}.ext.text"] = np.frombuffer(te.encode("utf-8"), np.uint8)
+            a[f"rec.{k}.ext.conf"] = np.array([me, dp], np.float64)
+            a[f"rec.{k}.x"] = x
+            a[f"rec.{k}.p"] = p
+            a[f"rec.{k}.text"] = np.frombuffer(text.encode("utf-8"), np.uint8)
+            a[f"rec.{k}.conf"] = np.array([mean, mn], np.float64)
+        a["rec.count"] = np.array([len(rec_calls)], np.int32)
+        a["case_pair"] = ocr.decoder.case_pair.astype(np.int32)
+        for key in ("level_in", "level_out", "order_in", "order"):
+            if key in last:
+                a[key] = last[key]
+        a["lines.box"] = np.array([ln.box for ln in lines], np.float32).reshape(-1, 4, 2)
+        a["lines.conf"] = np.array([ln.conf for ln in lines], np.float64)
+        # the texts, utf-8 joined by \n, as bytes (np.load in C# reads no object arrays)
+        a["lines.text"] = np.frombuffer("\n".join(ln.text for ln in lines).encode("utf-8"), np.uint8)
+        np.savez_compressed(out / f"{name}.npz", **a)
+        print(f"pipeline {name}: {len(lines)} lines, {len(det_calls)} detector runs, {len(rec_calls)} recognizer calls")
+    so.db_postprocess, so.level_quads, so.sort_reading_order, so._rotate = db, lq, sro, rotate
 
 
 if __name__ == "__main__":
