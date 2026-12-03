@@ -23,6 +23,7 @@ internal static class Sumo
           --bench              time warm pages instead: best and median of --runs after --warmup
           --runs N             timed pages per image (default: 7)
           --warmup N           untimed pages first (default: 2)
+          --profile            with --bench: stage times of the timed pages, then one page's operators
         """;
 
     public static int Run(string[] args)
@@ -31,7 +32,7 @@ internal static class Sumo
         string format = "text";
         string? models = null;
         int threads = 0, runs = 7, warmup = 2;
-        bool bench = false, fusion = true;
+        bool bench = false, fusion = true, profile = false, ocr0Names = false;
         var options = new SumoOcrOptions();
         for (int i = 0; i < args.Length; i++)
         {
@@ -46,6 +47,8 @@ internal static class Sumo
                 case "--models": models = Next(); break;
                 case "--no-fusion": fusion = false; break;
                 case "--bench": bench = true; break;
+                case "--profile": profile = true; break;
+                case "--profile-nodes": profile = true; ocr0Names = true; break;
                 case "--runs": runs = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--warmup": warmup = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 default:
@@ -72,7 +75,7 @@ internal static class Sumo
         }
 
         SumoModels set = models is null ? SumoModels.Load() : SumoModels.FromFolder(models);
-        var ocr = new SumoOcr(set, options, fusion);
+        var ocr = new SumoOcr(set, options, fusion) { OperatorNames = ocr0Names };
         foreach (string path in images)
         {
             BgrImage img = BgrImage.Read(path);
@@ -82,6 +85,12 @@ internal static class Sumo
                 for (int w = 1; w < warmup; w++)
                 {
                     ocr.Read(img);
+                }
+
+                var stages = new System.Collections.Concurrent.ConcurrentDictionary<string, double>();
+                if (profile)
+                {
+                    ocr.StageTimer = (k, v) => stages.AddOrUpdate(k, v, (_, a) => a + v);
                 }
 
                 var ms = new List<double>();
@@ -97,6 +106,24 @@ internal static class Sumo
                 ms.Sort();
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"{Path.GetFileName(path),-28} lines={lines.Count,4} best={ms[0],7:F1} ms median={ms[ms.Count / 2],7:F1} worst={ms[^1],7:F1} alloc={alloc,6:F1} MiB/page"));
+                if (profile)
+                {
+                    foreach ((string k, double v) in stages.OrderBy(p => p.Key))
+                    {
+                        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"    {k,-12} {v / runs,8:F1} ms/page"));
+                    }
+
+                    var ops = new System.Collections.Concurrent.ConcurrentDictionary<string, double>();
+                    ocr.StageTimer = null;
+                    ocr.OperatorTimer = (m, k, v) => ops.AddOrUpdate($"{m} {k}", v, (_, a) => a + v);
+                    ocr.Read(img);
+                    ocr.OperatorTimer = null;
+                    foreach ((string k, double v) in ops.OrderByDescending(p => p.Value).Take(ocr0Names ? 40 : 16))
+                    {
+                        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"    op {k,-28} {v,8:F1} ms"));
+                    }
+                }
+
                 continue;
             }
 

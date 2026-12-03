@@ -20,6 +20,33 @@ internal static class Requant
         return (byte)Math.Clamp(v, 0, 255);
     }
 
+    /// <summary><see cref="Quantize(float, float, int)"/> of a span, eight values at a time (the same division and rounding).</summary>
+    public static unsafe void Quantize(ReadOnlySpan<float> src, Span<byte> dst, float scale, int zp)
+    {
+        int i = 0, n = src.Length;
+        if (Avx2.IsSupported)
+        {
+            Vector256<float> vs = Vector256.Create(scale), vz = Vector256.Create((float)zp);
+            Vector256<float> lo = Vector256<float>.Zero, hi = Vector256.Create(255f);
+            fixed (float* s = src)
+            fixed (byte* d = dst)
+            {
+                for (; i <= n - 8; i += 8)
+                {
+                    Vector256<float> v = Avx.RoundToNearestInteger(Avx.Divide(Avx.LoadVector256(s + i), vs)) + vz;
+                    Vector256<int> q = Avx.ConvertToVector256Int32(Vector256.Min(Vector256.Max(v, lo), hi));
+                    Vector128<short> w = Sse2.PackSignedSaturate(q.GetLower(), q.GetUpper());
+                    Unsafe.WriteUnaligned(d + i, Sse2.PackUnsignedSaturate(w, w).AsUInt64().ToScalar());
+                }
+            }
+        }
+
+        for (; i < n; i++)
+        {
+            dst[i] = Quantize(src[i], scale, zp);
+        }
+    }
+
     /// <summary>ONNX Runtime's <c>QuantizeLinear</c>: <c>clamp(rint(x / scale) + zp)</c> — a division, not a reciprocal.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte Quantize(float x, float scale, int zp)

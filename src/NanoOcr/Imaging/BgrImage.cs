@@ -44,7 +44,7 @@ public sealed class BgrImage
     public BgrImage Crop(int x0, int y0, int x1, int y1)
     {
         int w = x1 - x0, h = y1 - y0;
-        var o = new BgrImage(w, h);
+        var o = new BgrImage(w, h, new byte[(w * h * 3) + 1]); // a spare byte: the warps read pixels as four bytes
         for (int y = 0; y < h; y++)
         {
             Pixels.AsSpan(((y0 + y) * Width + x0) * 3, w * 3).CopyTo(o.Pixels.AsSpan(y * w * 3));

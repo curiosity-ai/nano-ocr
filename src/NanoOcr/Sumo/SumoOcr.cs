@@ -112,6 +112,23 @@ public sealed class SumoOcr
 
     internal CtcDecoder Decoder => _decoder;
 
+    /// <summary>
+    /// For profiles: called with a stage's name and its milliseconds (<c>det.resize</c>,
+    /// <c>det.model</c>, <c>det.post</c>, <c>crops</c>, <c>rec</c>), and, when
+    /// <see cref="OperatorTimer"/> is set too, with every operator's (model, kind, ms).
+    /// </summary>
+    public Action<string, double>? StageTimer { get; set; }
+
+    /// <summary>For profiles: each operator of both models (model, operator kind, milliseconds).</summary>
+    public Action<string, string, double>? OperatorTimer { get; set; }
+
+    /// <summary>For profiles: <see cref="OperatorTimer"/> gets each node's name with its kind.</summary>
+    public bool OperatorNames { get; set; }
+
+    private long Tick() => StageTimer is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+
+    private void Tock(string stage, long t0) => StageTimer?.Invoke(stage, System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+
     /// <summary>The page's text lines in reading order (<c>SumoOCR.__call__</c>).</summary>
     public IReadOnlyList<SumoLine> Read(string path) => Read(BgrImage.Read(path));
 
@@ -226,19 +243,71 @@ public sealed class SumoOcr
     /// <summary>The detector's probability map for <paramref name="img"/> at <c>nh × nw</c> (<c>preprocess</c> and the model).</summary>
     internal float[] ProbabilityMap(BgrImage img, int nh, int nw)
     {
-        BgrImage r = CvResize.Resize(img, nw, nh, Interpolation.Linear);
-        int n = nw * nh * 3;
-        byte[] x = ArrayPool<byte>.Shared.Rent(n);
-        byte[] lut = _detLut, px = r.Pixels;
-        for (int i = 0; i < n; i++)
+        long t0 = Tick();
+        // cv2.resize of the colour page is three plane resizes (BgrImage.Resize); here the planes go
+        // straight into the detector's quantized NHWC input through the byte table.
+        int sw = img.Width, sh = img.Height, sn = sw * sh, n = nw * nh;
+        var src = new GrayImage[3];
+        var dst = new GrayImage[3];
+        for (int c = 0; c < 3; c++)
         {
-            x[i] = lut[px[i]]; // interleaved BGR is NHWC in the detector's channel order
+            src[c] = GrayImage.Rent(sw, sh);
+            dst[c] = GrayImage.Rent(nw, nh);
         }
 
-        QValue prob = _det.RunQuantized(x, 1, 3, nh, nw);
+        byte[] px = img.Pixels, b0 = src[0].Pixels, b1 = src[1].Pixels, b2 = src[2].Pixels;
+        Parallelism.For(sh, (long)sn * 2, (y0, y1) =>
+        {
+            for (int i = y0 * sw, e = y1 * sw; i < e; i++)
+            {
+                b0[i] = px[i * 3];
+                b1[i] = px[(i * 3) + 1];
+                b2[i] = px[(i * 3) + 2];
+            }
+        });
+        if (nw == sw && nh == sh)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                src[c].Pixels.AsSpan(0, n).CopyTo(dst[c].Pixels);
+            }
+        }
+        else
+        {
+            Parallelism.For(3, (long)sn * 3, (c0, c1) =>
+            {
+                for (int c = c0; c < c1; c++)
+                {
+                    CvResize.ResizeInto(src[c], dst[c], Interpolation.Linear);
+                }
+            });
+        }
+
+        byte[] x = ArrayPool<byte>.Shared.Rent(n * 3);
+        byte[] lut = _detLut, d0 = dst[0].Pixels, d1 = dst[1].Pixels, d2 = dst[2].Pixels;
+        Parallelism.For(nh, (long)n * 2, (y0, y1) =>
+        {
+            for (int i = y0 * nw, e = y1 * nw; i < e; i++)
+            {
+                x[i * 3] = lut[d0[i]];
+                x[(i * 3) + 1] = lut[d1[i]];
+                x[(i * 3) + 2] = lut[d2[i]];
+            }
+        });
+        for (int c = 0; c < 3; c++)
+        {
+            src[c].Return();
+            dst[c].Return();
+        }
+
+        Tock("det.resize", t0);
+        t0 = Tick();
+        Action<string, string, double>? op = OperatorTimer;
+        QValue prob = _det.RunQuantized(x, 1, 3, nh, nw, timing: op is null ? null : (k, name, ms) => op("det", OperatorNames ? $"{k} {name}" : k, ms));
         ArrayPool<byte>.Shared.Return(x);
         float[] map = prob.ToLogicalFloats();
         prob.Release();
+        Tock("det.model", t0);
         return map;
     }
 
@@ -249,7 +318,9 @@ public sealed class SumoOcr
         int h = img.Height, w = img.Width;
         (int nh, int nw) = SumoDetection.InputSize(h, w, scale, o.MaxDetPixels);
         float[] prob = ProbabilityMap(img, nh, nw);
+        long t0 = Tick();
         List<PointF[]> quads = SumoDetection.Postprocess(prob, nw, nh, o.DetThresh, o.BoxThresh, o.UnclipRatio);
+        Tock("det.post", t0);
         trace?.Detections.Add((nh, nw, prob, quads));
         var output = new List<PointF[]>();
         float sx = (float)(w / (double)nw), sy = (float)(h / (double)nh);
@@ -303,6 +374,7 @@ public sealed class SumoOcr
     /// <summary><c>_crops(img, quads)</c>: the crops that exist (at least 2 wide) and their quads' indices.</summary>
     internal (List<BgrImage> Crops, List<int> Keep) Crops(BgrImage img, IReadOnlyList<PointF[]> quads)
     {
+        long t0 = Tick();
         var all = new BgrImage?[quads.Count];
         Parallelism.For(quads.Count, (long)quads.Count * 200_000, (a, b) =>
         {
@@ -311,6 +383,7 @@ public sealed class SumoOcr
                 all[i] = SumoRecognition.CropLine(img, quads[i], Height);
             }
         });
+        Tock("crops", t0);
         var crops = new List<BgrImage>();
         var keep = new List<int>();
         for (int i = 0; i < all.Length; i++)
@@ -331,8 +404,10 @@ public sealed class SumoOcr
     /// </summary>
     internal (string Text, double Mean, double Min)[] ReadCrops(IReadOnlyList<BgrImage> crops)
     {
+        long t0 = Tick();
         var res = new (string, double, double)[crops.Count];
         Parallelism.Jobs(crops.Select(c => (double)c.Width).ToArray(), i => res[i] = Recognize(crops[i]));
+        Tock("rec", t0);
         return res;
     }
 
@@ -380,7 +455,8 @@ public sealed class SumoOcr
     /// <summary>The recognizer on a float NCHW input <c>[1, 3, h, w]</c>; its softmax, <c>T × C</c> in a pooled array.</summary>
     internal float[] RunRecognizer(float[] x, int h, int w, out int steps, out int classes)
     {
-        QValue o = _rec.Run(x, [1, 3, h, w]);
+        Action<string, string, double>? op = OperatorTimer;
+        QValue o = _rec.Run(x, [1, 3, h, w], timing: op is null ? null : (k, name, ms) => op("rec", OperatorNames ? $"{k} {name}" : k, ms));
         float[] logical = o.ToLogicalFloats();
         o.Release();
         steps = o.Shape[1];

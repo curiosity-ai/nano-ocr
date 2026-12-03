@@ -80,13 +80,7 @@ internal sealed class QuantizeStep(float scale, int zero) : Step
         }
         else
         {
-            Parallelism.For(a.Length, a.Length, (s, e) =>
-            {
-                for (int i = s; i < e; i++)
-                {
-                    u[i] = Requant.Quantize(f[i], scale, zero);
-                }
-            });
+            Parallelism.For(a.Length, a.Length, (s, e) => Requant.Quantize(f.AsSpan(s, e - s), u.AsSpan(s, e - s), scale, zero));
         }
 
         return o;
@@ -135,14 +129,32 @@ internal sealed class LutFloatStep(float[] table) : Step
         QValue o = QValue.Floats(a.Shape, a.ChannelsLast);
         byte[] s = a.U8!;
         float[] d = o.F!;
-        Parallelism.For(a.Length, a.Length / 4, (b, e) =>
-        {
-            for (int i = b; i < e; i++)
-            {
-                d[i] = table[s[i]];
-            }
-        });
+        Parallelism.For(a.Length, a.Length / 4, (b, e) => Gather(table, s.AsSpan(b, e - b), d.AsSpan(b, e - b)));
         return o;
+    }
+
+    /// <summary><c>dst[i] = table[src[i]]</c>, eight at a time with AVX2 gathers.</summary>
+    internal static unsafe void Gather(float[] table, ReadOnlySpan<byte> src, Span<float> dst)
+    {
+        int i = 0, n = src.Length;
+        fixed (float* t = table)
+        fixed (byte* sp = src)
+        fixed (float* dp = dst)
+        {
+            if (Avx2.IsSupported)
+            {
+                for (; i <= n - 8; i += 8)
+                {
+                    Vector256<int> idx = Avx2.ConvertToVector256Int32(sp + i);
+                    Avx.Store(dp + i, Avx2.GatherVector256(t, idx, 4));
+                }
+            }
+
+            for (; i < n; i++)
+            {
+                dp[i] = t[sp[i]];
+            }
+        }
     }
 }
 
@@ -691,6 +703,11 @@ internal sealed class FConvStep : Step
     public override unsafe QValue Run(QValue[] x)
     {
         QValue a = x[0];
+        if (!a.ChannelsLast && !_depthwise && !(_g.Kh * _g.Kw == 1 && _g.Sh == 1 && _g.Sw == 1))
+        {
+            return Im2ColNchw(a);
+        }
+
         if (!a.ChannelsLast)
         {
             a = ToChannelsLast(a);
@@ -751,6 +768,64 @@ internal sealed class FConvStep : Step
         return o;
     }
 
+    /// <summary>
+    /// The general path for an NCHW input (the recognizer's stem): the same im2col — rows of
+    /// (ky, kx, c), zeros outside — read straight from the planes, without a channels-last copy.
+    /// </summary>
+    private unsafe QValue Im2ColNchw(QValue a)
+    {
+        int n = a.N, h = a.H, w = a.W, c = a.C;
+        (int oh, int ow, int pt, int pl) = _g.Output(h, w);
+        QValue o = QValue.Floats(a.Shape.Length == 3 ? [n, _cout, ow] : [n, _cout, oh, ow], true);
+        int kh = _g.Kh, kw = _g.Kw, sh = _g.Sh, sw = _g.Sw;
+        int k = c * kh * kw;
+        int rows = n * oh * ow;
+        float[] col = ArrayPool<float>.Shared.Rent(rows * k);
+        fixed (float* src = a.F, pc = col)
+        {
+            float* s0 = src, c0 = pc;
+            Parallelism.For(n * oh, (long)rows * k, (b, e) =>
+            {
+                for (int r = b; r < e; r++)
+                {
+                    int img = r / oh, oy = r - img * oh;
+                    float* d = c0 + (long)r * ow * k;
+                    for (int ox = 0; ox < ow; ox++)
+                    {
+                        for (int ky = 0; ky < kh; ky++)
+                        {
+                            int iy = oy * sh - pt + ky;
+                            for (int kx = 0; kx < kw; kx++)
+                            {
+                                int ix = ox * sw - pl + kx;
+                                if ((uint)iy < (uint)h && (uint)ix < (uint)w)
+                                {
+                                    float* p = s0 + ((long)img * c * h + iy) * w + ix;
+                                    for (int ch = 0; ch < c; ch++)
+                                    {
+                                        *d++ = p[(long)ch * h * w];
+                                    }
+                                }
+                                else
+                                {
+                                    for (int ch = 0; ch < c; ch++)
+                                    {
+                                        *d++ = 0f;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        Gemm.Multiply(rows, _cout, k, col, k, _wT, _cout, o.F, _cout);
+        ArrayPool<float>.Shared.Return(col);
+        AddBias(o.F!, rows);
+        return o;
+    }
+
     private void AddBias(float[] o, int rows)
     {
         if (_bias is null)
@@ -764,26 +839,83 @@ internal sealed class FConvStep : Step
         }
     }
 
+    /// <summary>
+    /// Depthwise convolution, channels-last: per output, the bias then one fused multiply-add per
+    /// tap inside the image, in (ky, kx) order. Sixteen channels a vector; a 3×3 (or smaller)
+    /// kernel's taps are held in registers for a row, and outputs whose taps are all inside skip
+    /// the bounds tests — the same chain, so the same bits.
+    /// </summary>
     private unsafe void Depthwise(QValue a, QValue o, int oh, int ow, int pt, int pl)
     {
         int n = a.N, h = a.H, w = a.W, c = a.C;
         int kh = _g.Kh, kw = _g.Kw, sh = _g.Sh, sw = _g.Sw;
         float[] src = a.F!, dst = o.F!, wt = _wT;
         float[] bias = _bias ?? new float[c];
-        Parallelism.For(n * oh, (long)n * oh * ow * c * kh * kw, (b, e) =>
+        int taps = kh * kw;
+        // ox range whose taps are all inside horizontally.
+        int oxLo = Math.Min(ow, (pl + sw - 1) / sw), oxHi = w - kw + pl < 0 ? oxLo : Math.Max(oxLo, Math.Min(ow, (w - kw + pl) / sw + 1));
+        Parallelism.For(n * oh, (long)n * oh * ow * c * taps, (b, e) =>
         {
+            Vector512<float>* wv = stackalloc Vector512<float>[taps];
+            long* off = stackalloc long[taps];
+            int* kxs = stackalloc int[taps];
             fixed (float* ps = src, pd = dst, pw = wt, pb = bias)
             {
                 for (int r = b; r < e; r++)
                 {
                     int img = r / oh, oy = r - img * oh;
-                    for (int ox = 0; ox < ow; ox++)
+                    int ch = 0;
+                    for (; ch + 16 <= c; ch += 16)
+                    {
+                        // The taps of this output row that fall inside vertically, in (ky, kx) order.
+                        int nt = 0;
+                        for (int t = 0; t < taps; t++)
+                        {
+                            int ky = t / kw, kx = t - ky * kw, iy = oy * sh - pt + ky;
+                            if ((uint)iy < (uint)h)
+                            {
+                                wv[nt] = Vector512.Load(pw + t * c + ch);
+                                kxs[nt] = kx;
+                                off[nt++] = ((long)(img * h + iy) * w + kx) * c + ch;
+                            }
+                        }
+
+                        Vector512<float> bv = Vector512.Load(pb + ch);
+                        for (int ox = 0; ox < ow; ox++)
+                        {
+                            float* od = pd + ((long)(img * oh + oy) * ow + ox) * c + ch;
+                            long xo = (long)(ox * sw - pl) * c;
+                            Vector512<float> s = bv;
+                            if (ox >= oxLo && ox < oxHi)
+                            {
+                                for (int t = 0; t < nt; t++)
+                                {
+                                    s = Vector512.FusedMultiplyAdd(Vector512.Load(ps + off[t] + xo), wv[t], s);
+                                }
+                            }
+                            else
+                            {
+                                for (int t = 0; t < nt; t++)
+                                {
+                                    int ix = ox * sw - pl + kxs[t];
+                                    if ((uint)ix < (uint)w)
+                                    {
+                                        s = Vector512.FusedMultiplyAdd(Vector512.Load(ps + off[t] + xo), wv[t], s);
+                                    }
+                                }
+                            }
+
+                            s.Store(od);
+                        }
+                    }
+
+                    for (int ox = 0; ox < ow && ch < c; ox++)
                     {
                         float* od = pd + ((long)(img * oh + oy) * ow + ox) * c;
-                        int ch = 0;
-                        for (; ch + 16 <= c; ch += 16)
+                        int ch2 = ch;
+                        for (; ch2 + 16 <= c; ch2 += 16)
                         {
-                            Vector512<float> s = Vector512.Load(pb + ch);
+                            Vector512<float> s = Vector512.Load(pb + ch2);
                             for (int ky = 0; ky < kh; ky++)
                             {
                                 int iy = oy * sh - pt + ky;
@@ -800,16 +932,16 @@ internal sealed class FConvStep : Step
                                         continue;
                                     }
 
-                                    s = Vector512.FusedMultiplyAdd(Vector512.Load(ps + ((long)(img * h + iy) * w + ix) * c + ch), Vector512.Load(pw + (ky * kw + kx) * c + ch), s);
+                                    s = Vector512.FusedMultiplyAdd(Vector512.Load(ps + ((long)(img * h + iy) * w + ix) * c + ch2), Vector512.Load(pw + (ky * kw + kx) * c + ch2), s);
                                 }
                             }
 
-                            s.Store(od + ch);
+                            s.Store(od + ch2);
                         }
 
-                        for (; ch < c; ch++)
+                        for (; ch2 < c; ch2++)
                         {
-                            float s = pb[ch];
+                            float s = pb[ch2];
                             for (int ky = 0; ky < kh; ky++)
                             {
                                 int iy = oy * sh - pt + ky;
@@ -818,12 +950,12 @@ internal sealed class FConvStep : Step
                                     int ix = ox * sw - pl + kx;
                                     if ((uint)iy < (uint)h && (uint)ix < (uint)w)
                                     {
-                                        s = MathF.FusedMultiplyAdd(ps[((long)(img * h + iy) * w + ix) * c + ch], pw[(ky * kw + kx) * c + ch], s);
+                                        s = MathF.FusedMultiplyAdd(ps[((long)(img * h + iy) * w + ix) * c + ch2], pw[(ky * kw + kx) * c + ch2], s);
                                     }
                                 }
                             }
 
-                            od[ch] = s;
+                            od[ch2] = s;
                         }
                     }
                 }
@@ -862,16 +994,13 @@ internal enum FUnary
 
 internal static class FloatOps
 {
-    private static readonly float GeluB = (float)Math.Sqrt(2 / Math.PI);
-    private static readonly float GeluC = 0.044715f * GeluB;
-
     /// <summary>One value of a unary operator (also how byte tables are built).</summary>
     public static float Apply(FUnary op, float v, float alpha, float beta) => op switch
     {
         FUnary.Relu => MathF.Max(v, 0f),
         FUnary.Sigmoid => (float)(1.0 / (1.0 + Math.Exp(-(double)v))),
         FUnary.HardSigmoid => MathF.Max(0f, MathF.Min(1f, alpha * v + beta)),
-        FUnary.GeluTanh => 0.5f * v * ((float)Math.Tanh(v * (GeluC * v * v + GeluB)) + 1f),
+        FUnary.GeluTanh => MlasMath.Gelu(v),
         _ => throw new ArgumentOutOfRangeException(nameof(op)),
     };
 }
@@ -889,6 +1018,9 @@ internal sealed class FUnaryStep(FUnary op, float alpha, float beta) : Step
         {
             case FUnary.Relu:
                 TensorPrimitives.Max(s.AsSpan(0, a.Length), 0f, d.AsSpan(0, a.Length));
+                break;
+            case FUnary.GeluTanh:
+                Parallelism.For(a.Length, a.Length * 2L, (b, e) => MlasMath.Gelu(s.AsSpan(b, e - b), d.AsSpan(b, e - b)));
                 break;
             default:
                 Parallelism.For(a.Length, a.Length * 8L, (b, e) =>
