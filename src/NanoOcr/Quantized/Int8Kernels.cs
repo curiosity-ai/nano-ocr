@@ -1,0 +1,296 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+using NanoOcr.Core;
+
+namespace NanoOcr.Quantized;
+
+/// <summary>
+/// The requantization ONNX Runtime's <c>QLinearConv</c> applies to a finished int32 sum (MLAS's
+/// <c>MlasRequantizeOutput</c>): <c>q = clamp(rint(float(acc + bias) · scale) + zp, 0, 255)</c>
+/// with <c>scale = (sx · sw[c]) / sy</c> in float and round-half-even. Checked against ONNX
+/// Runtime 1.29 on random sums of every convolution shape the SumoOCR models have.
+/// </summary>
+internal static class Requant
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte One(float accPlusBias, float scale, int zp)
+    {
+        int v = (int)MathF.Round(accPlusBias * scale, MidpointRounding.ToEven) + zp;
+        return (byte)Math.Clamp(v, 0, 255);
+    }
+
+    /// <summary>ONNX Runtime's <c>QuantizeLinear</c>: <c>clamp(rint(x / scale) + zp)</c> — a division, not a reciprocal.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte Quantize(float x, float scale, int zp)
+    {
+        float v = MathF.Round(x / scale, MidpointRounding.ToEven) + zp;
+        return (byte)Math.Clamp(v, 0f, 255f);
+    }
+
+    /// <summary>Eight finished sums (bias included, as floats) → eight bytes, vectorized when AVX-512 is there.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe void Store8(Vector256<float> accPlusBias, Vector256<float> scale, Vector256<int> zp, byte* dst)
+    {
+        Vector256<int> q = Avx.ConvertToVector256Int32(Avx.Multiply(accPlusBias, scale)) + zp;
+        q = Vector256.Min(Vector256.Max(q, Vector256<int>.Zero), Vector256.Create(255));
+        if (Avx512F.VL.IsSupported)
+        {
+            Unsafe.WriteUnaligned(dst, Avx512F.VL.ConvertToVector128Byte(q).AsUInt64().ToScalar());
+        }
+        else
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                dst[i] = (byte)q.GetElement(i);
+            }
+        }
+    }
+
+    /// <summary>Sixteen float sums (bias included) → sixteen bytes.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe void Store16(Vector512<float> accPlusBias, Vector512<float> scale, Vector512<int> zp, byte* dst)
+    {
+        Vector512<int> q = Avx512F.ConvertToVector512Int32(Avx512F.Multiply(accPlusBias, scale)) + zp;
+        q = Vector512.Min(Vector512.Max(q, Vector512<int>.Zero), Vector512.Create(255));
+        Avx512F.ConvertToVector128Byte(q).Store(dst);
+    }
+}
+
+/// <summary>
+/// A convolution's weights packed for the u8×s8 kernels, and everything its requantization needs.
+/// <para>
+/// Sums are over raw input bytes: <c>Σ x·w</c>, then <c>bias' = bias − zx·Σw</c> restores
+/// <c>Σ (x − zx)·w + bias</c> exactly (integers), so padding is filled with the input zero point —
+/// which is what dequantize-then-pad-with-zero means in the quantized domain.
+/// </para>
+/// </summary>
+internal sealed class PackedQConv
+{
+    /// <summary>Output channels, and output channels rounded up to 16.</summary>
+    public int Cout, CoutPadded;
+
+    /// <summary>Reduction length (Cin·kh·kw, or kh·kw for depthwise) and that rounded up to 4.</summary>
+    public int K, KPadded;
+
+    /// <summary>[CoutPadded/16][KPadded/4][16][4] bytes for the VNNI kernel.</summary>
+    public sbyte[] Vnni = [];
+
+    /// <summary>Plain weights as floats, [K][Cout] (depthwise: [taps][C]).</summary>
+    public float[] WeightsT = [];
+
+    /// <summary>bias − zx·Σw per output channel (CoutPadded long).</summary>
+    public int[] Bias = [];
+
+    /// <summary>The same as floats (exact for the magnitudes involved).</summary>
+    public float[] BiasF = [];
+
+    /// <summary>(sx · sw[c]) / sy per output channel (CoutPadded long).</summary>
+    public float[] Scale = [];
+
+    /// <summary>Output zero point.</summary>
+    public int OutZero;
+}
+
+/// <summary>
+/// The integer kernels: u8 activations (NHWC) × s8 weights → int32 → u8, as ONNX Runtime's
+/// <c>QLinearConv</c> computes them. Integer sums are exact, so these match ONNX Runtime bit for bit
+/// on machines where its kernel does not saturate (VNNI hardware; see the README).
+/// </summary>
+internal static unsafe class Int8Kernels
+{
+    /// <summary>Whether the 256-bit VNNI dot products (vpdpbusd) are available.</summary>
+    public static bool Vnni => AvxVnni.IsSupported && Avx512F.VL.IsSupported;
+
+    /// <summary>
+    /// <c>out[p, c] = requant(Σ_k a[p, k] · w[c, k] + bias'[c])</c> for <paramref name="rows"/> rows of
+    /// <paramref name="a"/> (each <paramref name="lda"/> bytes apart, the first <c>KPadded</c> of
+    /// which are read), written to <paramref name="dst"/> rows <paramref name="ldc"/> bytes apart.
+    /// </summary>
+    public static void Gemm(PackedQConv w, byte* a, int lda, int rows, byte* dst, int ldc, int cOffset = 0)
+    {
+        if (Vnni)
+        {
+            int r = 0;
+            for (; r + 6 <= rows; r += 6)
+            {
+                for (int cb = 0; cb < w.CoutPadded; cb += 16)
+                {
+                    Kernel6(w, cb, a + (long)r * lda, lda, dst + (long)r * ldc + cOffset, ldc);
+                }
+            }
+
+            for (; r < rows; r++)
+            {
+                for (int cb = 0; cb < w.CoutPadded; cb += 16)
+                {
+                    Kernel1(w, cb, a + (long)r * lda, dst + (long)r * ldc + cOffset);
+                }
+            }
+
+            return;
+        }
+
+        // Exact scalar path for machines without VNNI.
+        fixed (float* wt = w.WeightsT)
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                byte* row = a + (long)r * lda;
+                for (int c = 0; c < w.Cout; c++)
+                {
+                    int acc = 0;
+                    for (int k = 0; k < w.K; k++)
+                    {
+                        acc += row[k] * (int)wt[k * w.Cout + c];
+                    }
+
+                    dst[(long)r * ldc + cOffset + c] = Requant.One(acc + w.Bias[c], w.Scale[c], w.OutZero);
+                }
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Kernel6(PackedQConv w, int cb, byte* a, int lda, byte* dst, int ldc)
+    {
+        Vector256<int> c00 = default, c01 = default, c10 = default, c11 = default, c20 = default, c21 = default;
+        Vector256<int> c30 = default, c31 = default, c40 = default, c41 = default, c50 = default, c51 = default;
+        int k4 = w.KPadded >> 2;
+        fixed (sbyte* pw0 = w.Vnni)
+        {
+            sbyte* pw = pw0 + (long)cb * w.KPadded;
+            byte* a0 = a, a1 = a + lda, a2 = a + 2 * lda, a3 = a + 3 * lda, a4 = a + 4 * lda, a5 = a + 5 * lda;
+            for (int k = 0; k < k4; k++)
+            {
+                Vector256<sbyte> w0 = Vector256.Load(pw), w1 = Vector256.Load(pw + 32);
+                pw += 64;
+                int o = k << 2;
+                Vector256<byte> x = Vector256.Create(Unsafe.ReadUnaligned<int>(a0 + o)).AsByte();
+                c00 = AvxVnni.MultiplyWideningAndAdd(c00, x, w0);
+                c01 = AvxVnni.MultiplyWideningAndAdd(c01, x, w1);
+                x = Vector256.Create(Unsafe.ReadUnaligned<int>(a1 + o)).AsByte();
+                c10 = AvxVnni.MultiplyWideningAndAdd(c10, x, w0);
+                c11 = AvxVnni.MultiplyWideningAndAdd(c11, x, w1);
+                x = Vector256.Create(Unsafe.ReadUnaligned<int>(a2 + o)).AsByte();
+                c20 = AvxVnni.MultiplyWideningAndAdd(c20, x, w0);
+                c21 = AvxVnni.MultiplyWideningAndAdd(c21, x, w1);
+                x = Vector256.Create(Unsafe.ReadUnaligned<int>(a3 + o)).AsByte();
+                c30 = AvxVnni.MultiplyWideningAndAdd(c30, x, w0);
+                c31 = AvxVnni.MultiplyWideningAndAdd(c31, x, w1);
+                x = Vector256.Create(Unsafe.ReadUnaligned<int>(a4 + o)).AsByte();
+                c40 = AvxVnni.MultiplyWideningAndAdd(c40, x, w0);
+                c41 = AvxVnni.MultiplyWideningAndAdd(c41, x, w1);
+                x = Vector256.Create(Unsafe.ReadUnaligned<int>(a5 + o)).AsByte();
+                c50 = AvxVnni.MultiplyWideningAndAdd(c50, x, w0);
+                c51 = AvxVnni.MultiplyWideningAndAdd(c51, x, w1);
+            }
+        }
+
+        Epilogue(w, cb, c00, c01, dst);
+        Epilogue(w, cb, c10, c11, dst + ldc);
+        Epilogue(w, cb, c20, c21, dst + 2 * ldc);
+        Epilogue(w, cb, c30, c31, dst + 3 * ldc);
+        Epilogue(w, cb, c40, c41, dst + 4 * ldc);
+        Epilogue(w, cb, c50, c51, dst + 5 * ldc);
+    }
+
+    private static void Kernel1(PackedQConv w, int cb, byte* a, byte* dst)
+    {
+        Vector256<int> c0 = default, c1 = default;
+        int k4 = w.KPadded >> 2;
+        fixed (sbyte* pw0 = w.Vnni)
+        {
+            sbyte* pw = pw0 + (long)cb * w.KPadded;
+            for (int k = 0; k < k4; k++)
+            {
+                Vector256<byte> x = Vector256.Create(Unsafe.ReadUnaligned<int>(a + (k << 2))).AsByte();
+                c0 = AvxVnni.MultiplyWideningAndAdd(c0, x, Vector256.Load(pw));
+                c1 = AvxVnni.MultiplyWideningAndAdd(c1, x, Vector256.Load(pw + 32));
+                pw += 64;
+            }
+        }
+
+        Epilogue(w, cb, c0, c1, dst);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Epilogue(PackedQConv w, int cb, Vector256<int> lo, Vector256<int> hi, byte* dst)
+    {
+        fixed (int* bias = w.Bias)
+        fixed (float* scale = w.Scale)
+        {
+            Vector256<int> zp = Vector256.Create(w.OutZero);
+            int valid = w.Cout - cb;
+            if (valid >= 16)
+            {
+                Requant.Store8(Vector256.ConvertToSingle(lo + Vector256.Load(bias + cb)), Vector256.Load(scale + cb), zp, dst + cb);
+                Requant.Store8(Vector256.ConvertToSingle(hi + Vector256.Load(bias + cb + 8)), Vector256.Load(scale + cb + 8), zp, dst + cb + 8);
+                return;
+            }
+
+            byte* tmp = stackalloc byte[16];
+            Requant.Store8(Vector256.ConvertToSingle(lo + Vector256.Load(bias + cb)), Vector256.Load(scale + cb), zp, tmp);
+            Requant.Store8(Vector256.ConvertToSingle(hi + Vector256.Load(bias + cb + 8)), Vector256.Load(scale + cb + 8), zp, tmp + 8);
+            for (int i = 0; i < valid; i++)
+            {
+                dst[cb + i] = tmp[i];
+            }
+        }
+    }
+
+    /// <summary>
+    /// Packs a convolution: <paramref name="weights"/> is [Cout][K] int8 (K = Cin/group · kh · kw in
+    /// ONNX order (c, ky, kx)); for the VNNI kernel K is reordered to the NHWC im2col order
+    /// (ky, kx, c). <paramref name="depthwise"/> keeps [taps][C] floats only.
+    /// </summary>
+    public static PackedQConv Pack(long[] weights, int cout, int cin, int kh, int kw, bool depthwise,
+        long[]? bias, float sx, int zx, float[] sw, float sy, int zy)
+    {
+        int taps = kh * kw;
+        int k = depthwise ? taps : cin * taps;
+        var p = new PackedQConv
+        {
+            Cout = cout,
+            CoutPadded = (cout + 15) & ~15,
+            K = k,
+            KPadded = (k + 3) & ~3,
+            OutZero = zy,
+        };
+        p.Bias = new int[p.CoutPadded];
+        p.BiasF = new float[p.CoutPadded];
+        p.Scale = new float[p.CoutPadded];
+        p.WeightsT = new float[k * cout];
+        if (!depthwise)
+        {
+            p.Vnni = new sbyte[p.CoutPadded * p.KPadded];
+        }
+
+        for (int c = 0; c < cout; c++)
+        {
+            long sum = 0;
+            for (int t = 0; t < taps; t++)
+            {
+                for (int ci = 0; ci < (depthwise ? 1 : cin); ci++)
+                {
+                    long v = weights[(long)c * (depthwise ? taps : cin * taps) + ci * taps + t];
+                    sum += v;
+                    int kk = depthwise ? t : t * cin + ci; // NHWC im2col order
+                    p.WeightsT[kk * cout + c] = v;
+                    if (!depthwise)
+                    {
+                        int cb = c >> 4, lane = c & 15;
+                        p.Vnni[(long)cb * 16 * p.KPadded + (kk >> 2) * 64 + lane * 4 + (kk & 3)] = (sbyte)v;
+                    }
+                }
+            }
+
+            long b = (bias is null ? 0 : bias[c]) - (long)zx * sum;
+            p.Bias[c] = checked((int)b);
+            p.BiasF[c] = b;
+            p.Scale[c] = sx * sw[c] / sy;
+        }
+
+        return p;
+    }
+}

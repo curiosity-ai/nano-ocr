@@ -81,6 +81,13 @@ public sealed class Tensor
         Length = SizeOf(shape);
     }
 
+    /// <summary>
+    /// The ONNX data type the tensor was parsed from (1 float, 2 uint8, 3 int8, 6 int32, ...), or 0
+    /// for computed tensors. Integer types are all held as <see cref="long"/>; quantized graphs need
+    /// to tell uint8 from int8.
+    /// </summary>
+    public int SourceDataType { get; internal set; }
+
     /// <summary>Rank (number of dimensions).</summary>
     public int Rank => Shape.Length;
 

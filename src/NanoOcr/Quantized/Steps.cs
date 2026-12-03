@@ -1,0 +1,1208 @@
+using System.Buffers;
+using System.Numerics.Tensors;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+using NanoOcr.Core;
+
+namespace NanoOcr.Quantized;
+
+/// <summary>One compiled operation of a <see cref="QdqSession"/>: reads slots, writes one.</summary>
+internal abstract class Step
+{
+    /// <summary>Input slots.</summary>
+    public int[] Inputs = [];
+
+    /// <summary>Output slot.</summary>
+    public int Output;
+
+    /// <summary>The ONNX tensor the output is (for observers and error messages).</summary>
+    public string Name = "";
+
+    /// <summary>A short label for profiles.</summary>
+    public abstract string Kind { get; }
+
+    public abstract QValue Run(QValue[] x);
+
+    /// <summary>Output size of a convolution or pool along one axis.</summary>
+    internal static (int Out, int PadBegin) Geometry(int size, int k, int stride, int padBegin, int padEnd, bool sameUpper)
+    {
+        if (sameUpper)
+        {
+            int o = (size + stride - 1) / stride;
+            int total = Math.Max((o - 1) * stride + k - size, 0);
+            return (o, total / 2);
+        }
+
+        return ((size + padBegin + padEnd - k) / stride + 1, padBegin);
+    }
+}
+
+/// <summary>Kernel geometry of a 2-D (or 1-D, as 1×k) convolution or pool.</summary>
+internal readonly record struct ConvGeometry(int Kh, int Kw, int Sh, int Sw, int PadTop, int PadLeft, int PadBottom, int PadRight, bool SameUpper)
+{
+    public (int Oh, int Ow, int Pt, int Pl) Output(int h, int w)
+    {
+        (int oh, int pt) = Step.Geometry(h, Kh, Sh, PadTop, PadBottom, SameUpper);
+        (int ow, int pl) = Step.Geometry(w, Kw, Sw, PadLeft, PadRight, SameUpper);
+        return (oh, ow, pt, pl);
+    }
+}
+
+// ───────────────────────────────── integer steps ─────────────────────────────────
+
+/// <summary><c>QuantizeLinear</c> of a float tensor (NCHW input or channels-last) → channels-last bytes.</summary>
+internal sealed class QuantizeStep(float scale, int zero) : Step
+{
+    public override string Kind => "Quantize";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        bool cl = a.Shape.Length is 3 or 4;
+        QValue o = QValue.Bytes(a.Shape, cl, scale, zero);
+        float[] f = a.F!;
+        byte[] u = o.U8!;
+        if (cl && !a.ChannelsLast)
+        {
+            int c = a.C, hw = a.Pixels;
+            for (int n = 0; n < a.N; n++)
+            {
+                for (int ch = 0; ch < c; ch++)
+                {
+                    int src = (n * c + ch) * hw, dst = n * hw * c + ch;
+                    for (int p = 0; p < hw; p++)
+                    {
+                        u[dst + p * c] = Requant.Quantize(f[src + p], scale, zero);
+                    }
+                }
+            }
+        }
+        else
+        {
+            Parallelism.For(a.Length, a.Length, (s, e) =>
+            {
+                for (int i = s; i < e; i++)
+                {
+                    u[i] = Requant.Quantize(f[i], scale, zero);
+                }
+            });
+        }
+
+        return o;
+    }
+}
+
+/// <summary>A byte → byte table (a <c>DequantizeLinear → unary ops → QuantizeLinear</c> chain).</summary>
+internal sealed class LutStep(byte[] table, float scale, int zero) : Step
+{
+    public byte[] Table => table;
+
+    public float Scale => scale;
+
+    public int Zero => zero;
+
+    public override string Kind => "Lut";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        QValue o = QValue.Bytes(a.Shape, a.ChannelsLast, scale, zero);
+        Apply(table, a.U8!, o.U8!, a.Length);
+        return o;
+    }
+
+    public static void Apply(byte[] table, byte[] src, byte[] dst, int n)
+    {
+        Parallelism.For(n, n / 4, (s, e) =>
+        {
+            for (int i = s; i < e; i++)
+            {
+                dst[i] = table[src[i]];
+            }
+        });
+    }
+}
+
+/// <summary>A byte → float table: a <c>DequantizeLinear</c> (and unary ops after it) materialized.</summary>
+internal sealed class LutFloatStep(float[] table) : Step
+{
+    public override string Kind => "Dequantize";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        QValue o = QValue.Floats(a.Shape, a.ChannelsLast);
+        byte[] s = a.U8!;
+        float[] d = o.F!;
+        Parallelism.For(a.Length, a.Length / 4, (b, e) =>
+        {
+            for (int i = b; i < e; i++)
+            {
+                d[i] = table[s[i]];
+            }
+        });
+        return o;
+    }
+}
+
+/// <summary>
+/// <c>QLinearConv</c> on channels-last bytes: 1×1 convolutions straight from the input rows,
+/// others through an im2col whose padding is the input zero point, both on the VNNI GEMM;
+/// depthwise convolutions in float lanes (their integer sums stay below 2²⁴, so float FMAs are
+/// exact and the requantization sees the same integer). An optional table after the
+/// requantization is the following <c>DequantizeLinear → unary → QuantizeLinear</c> fused in.
+/// </summary>
+internal sealed class QConvStep(PackedQConv w, ConvGeometry g, bool depthwise, float outScale, byte[]? lut, float lutScale, int lutZero) : Step
+{
+    public PackedQConv Weights => w;
+
+    /// <summary>The byte table folded into the requantization, if any.</summary>
+    public byte[]? FusedTable => lut;
+
+    /// <summary>This convolution with <paramref name="l"/>'s table folded in, writing <paramref name="l"/>'s output.</summary>
+    public QConvStep WithTable(LutStep l) =>
+        new(w, g, depthwise, outScale, l.Table, l.Scale, l.Zero) { Inputs = Inputs, Output = l.Output, Name = l.Name };
+
+    public override string Kind => depthwise ? "QConvDw" : g.Kh * g.Kw == 1 ? "QConv1x1" : "QConv";
+
+    public override unsafe QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        int n = a.N, h = a.H, wd = a.W, c = a.C;
+        (int oh, int ow, int pt, int pl) = g.Output(h, wd);
+        int[] shape = a.Shape.Length == 3 ? [n, w.Cout, ow] : [n, w.Cout, oh, ow];
+        QValue o = lut is null ? QValue.Bytes(shape, true, outScale, w.OutZero) : QValue.Bytes(shape, true, lutScale, lutZero);
+        if (depthwise)
+        {
+            Depthwise(a, o, oh, ow, pt, pl);
+        }
+        else if (g.Kh == 1 && g.Kw == 1 && g.Sh == 1 && g.Sw == 1 && pt == 0 && pl == 0 && (c & 3) == 0)
+        {
+            int rows = n * h * wd;
+            fixed (byte* src = a.U8, dst = o.U8)
+            {
+                byte* s0 = src, d0 = dst;
+                Parallelism.For((rows + 5) / 6, (long)rows * c * w.Cout, (b, e) =>
+                {
+                    int r0 = b * 6, r1 = Math.Min(rows, e * 6);
+                    Int8Kernels.Gemm(w, s0 + (long)r0 * c, c, r1 - r0, d0 + (long)r0 * w.Cout, w.Cout);
+                    ApplyLut(d0 + (long)r0 * w.Cout, (r1 - r0) * w.Cout);
+                });
+            }
+        }
+        else
+        {
+            General(a, o, oh, ow, pt, pl);
+        }
+
+        return o;
+    }
+
+    private unsafe void ApplyLut(byte* p, int count)
+    {
+        if (lut is null)
+        {
+            return;
+        }
+
+        fixed (byte* t = lut)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                p[i] = t[p[i]];
+            }
+        }
+    }
+
+    private unsafe void General(QValue a, QValue o, int oh, int ow, int pt, int pl)
+    {
+        int n = a.N, h = a.H, wd = a.W, c = a.C;
+        int kp = w.KPadded;
+        byte zx = (byte)a.Zero;
+        fixed (byte* src0 = a.U8, dst0 = o.U8)
+        {
+            byte* src = src0, dst = dst0;
+            int rowsTotal = n * oh;
+            Parallelism.For(rowsTotal, (long)rowsTotal * ow * w.K * w.Cout, (b, e) =>
+            {
+                byte[] colArr = ArrayPool<byte>.Shared.Rent(ow * kp + 64);
+                fixed (byte* col = colArr)
+                {
+                    for (int r = b; r < e; r++)
+                    {
+                        int img = r / oh, oy = r - img * oh;
+                        // im2col of one output row, (ky, kx, c) order, padded with the zero point.
+                        for (int ox = 0; ox < ow; ox++)
+                        {
+                            byte* d = col + (long)ox * kp;
+                            int t = 0;
+                            for (int ky = 0; ky < g.Kh; ky++)
+                            {
+                                int iy = oy * g.Sh - pt + ky;
+                                for (int kx = 0; kx < g.Kw; kx++, t += c)
+                                {
+                                    int ix = ox * g.Sw - pl + kx;
+                                    if ((uint)iy < (uint)h && (uint)ix < (uint)wd)
+                                    {
+                                        Buffer.MemoryCopy(src + ((long)(img * h + iy) * wd + ix) * c, d + t, c, c);
+                                    }
+                                    else
+                                    {
+                                        new Span<byte>(d + t, c).Fill(zx);
+                                    }
+                                }
+                            }
+
+                            for (; t < kp; t++)
+                            {
+                                d[t] = 0;
+                            }
+                        }
+
+                        byte* orow = dst + (long)r * ow * w.Cout;
+                        Int8Kernels.Gemm(w, col, kp, ow, orow, w.Cout);
+                        ApplyLut(orow, ow * w.Cout);
+                    }
+                }
+
+                ArrayPool<byte>.Shared.Return(colArr);
+            });
+        }
+    }
+
+    /// <summary>
+    /// Depthwise k×k: three input rows are widened to floats (padding = zero point) and each output
+    /// row is an FMA chain per tap, 16 channels per vector — exact integers in float.
+    /// </summary>
+    private unsafe void Depthwise(QValue a, QValue o, int oh, int ow, int pt, int pl)
+    {
+        int n = a.N, h = a.H, wd = a.W, c = a.C;
+        int kh = g.Kh, kw = g.Kw;
+        int pw = (ow - 1) * g.Sw + kw; // padded row width needed
+        float zx = a.Zero;
+        float[] wt = w.WeightsT; // [taps][C]
+        fixed (byte* src0 = a.U8, dst0 = o.U8)
+        {
+            byte* src = src0, dst = dst0;
+            int rowsTotal = n * oh;
+            Parallelism.For(rowsTotal, (long)rowsTotal * ow * c * kh * kw, (b, e) =>
+            {
+                float[] rowsArr = ArrayPool<float>.Shared.Rent(kh * pw * c + 16);
+                float[] accArr = ArrayPool<float>.Shared.Rent(c + 16);
+                fixed (float* rows = rowsArr, wp = wt, acc = accArr, bias = w.BiasF, scale = w.Scale)
+                {
+                    for (int r = b; r < e; r++)
+                    {
+                        int img = r / oh, oy = r - img * oh;
+                        for (int ky = 0; ky < kh; ky++)
+                        {
+                            int iy = oy * g.Sh - pt + ky;
+                            float* row = rows + (long)ky * pw * c;
+                            for (int px = 0; px < pw; px++)
+                            {
+                                int ix = px - pl;
+                                float* d = row + (long)px * c;
+                                if ((uint)iy < (uint)h && (uint)ix < (uint)wd)
+                                {
+                                    Widen(src + ((long)(img * h + iy) * wd + ix) * c, d, c);
+                                }
+                                else
+                                {
+                                    new Span<float>(d, c).Fill(zx);
+                                }
+                            }
+                        }
+
+                        byte* orow = dst + (long)r * ow * c;
+                        for (int ox = 0; ox < ow; ox++)
+                        {
+                            int ch = 0;
+                            if (Vector512.IsHardwareAccelerated && Avx512F.IsSupported)
+                            {
+                                for (; ch + 16 <= c; ch += 16)
+                                {
+                                    Vector512<float> s = Vector512<float>.Zero;
+                                    for (int ky = 0; ky < kh; ky++)
+                                    {
+                                        float* row = rows + (long)ky * pw * c + (long)ox * g.Sw * c + ch;
+                                        float* wrow = wp + ky * kw * c + ch;
+                                        for (int kx = 0; kx < kw; kx++)
+                                        {
+                                            s = Vector512.FusedMultiplyAdd(Vector512.Load(row + kx * c), Vector512.Load(wrow + kx * c), s);
+                                        }
+                                    }
+
+                                    Requant.Store16(s + Vector512.Load(bias + ch), Vector512.Load(scale + ch), Vector512.Create(w.OutZero), orow + (long)ox * c + ch);
+                                }
+                            }
+
+                            for (; ch < c; ch++)
+                            {
+                                float s = 0;
+                                for (int ky = 0; ky < kh; ky++)
+                                {
+                                    for (int kx = 0; kx < kw; kx++)
+                                    {
+                                        s = MathF.FusedMultiplyAdd(rows[(long)ky * pw * c + ((long)ox * g.Sw + kx) * c + ch], wp[(ky * kw + kx) * c + ch], s);
+                                    }
+                                }
+
+                                orow[(long)ox * c + ch] = Requant.One(s + bias[ch], scale[ch], w.OutZero);
+                            }
+                        }
+
+                        ApplyLut(orow, ow * c);
+                    }
+                }
+
+                ArrayPool<float>.Shared.Return(rowsArr);
+                ArrayPool<float>.Shared.Return(accArr);
+            });
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe void Widen(byte* s, float* d, int c)
+    {
+        int i = 0;
+        if (Avx512F.IsSupported)
+        {
+            for (; i + 16 <= c; i += 16)
+            {
+                Avx512F.ConvertToVector512Single(Avx512F.ConvertToVector512Int32(Vector128.Load(s + i))).Store(d + i);
+            }
+        }
+
+        for (; i < c; i++)
+        {
+            d[i] = s[i];
+        }
+    }
+}
+
+/// <summary>ONNX Runtime's <c>QLinearAdd</c>: <c>fma(a, sa/sc, fma(b, sb/sc, zc − fma(sa/sc, za, (sb/sc)·zb)))</c>, rounded.</summary>
+internal sealed class QAddStep : Step
+{
+    private readonly float _ra, _rb, _fixed;
+    private readonly float _scale;
+    private readonly int _zero;
+
+    public QAddStep(float sa, int za, float sb, int zb, float sc, int zc)
+    {
+        _ra = sa / sc;
+        _rb = sb / sc;
+        _fixed = zc - MathF.FusedMultiplyAdd(_ra, za, _rb * zb);
+        _scale = sc;
+        _zero = zc;
+    }
+
+    public override string Kind => "QAdd";
+
+    public override unsafe QValue Run(QValue[] x)
+    {
+        QValue a = x[0], b = x[1];
+        if (a.Length != b.Length)
+        {
+            throw new NotSupportedException($"QLinearAdd {Name}: broadcasting is not supported.");
+        }
+
+        QValue o = QValue.Bytes(a.Shape, a.ChannelsLast, _scale, _zero);
+        float ra = _ra, rb = _rb, fx = _fixed;
+        fixed (byte* pa0 = a.U8, pb0 = b.U8, po0 = o.U8)
+        {
+            byte* pa = pa0, pb = pb0, po = po0;
+            int len = a.Length;
+            Parallelism.For((len + 63) / 64, len, (s, e) =>
+            {
+                int i = s * 64, end = Math.Min(len, e * 64);
+                if (Avx512F.IsSupported)
+                {
+                    Vector512<float> vra = Vector512.Create(ra), vrb = Vector512.Create(rb), vfx = Vector512.Create(fx);
+                    for (; i + 16 <= end; i += 16)
+                    {
+                        Vector512<float> fa = Avx512F.ConvertToVector512Single(Avx512F.ConvertToVector512Int32(Vector128.Load(pa + i)));
+                        Vector512<float> fb = Avx512F.ConvertToVector512Single(Avx512F.ConvertToVector512Int32(Vector128.Load(pb + i)));
+                        Vector512<float> v = Vector512.FusedMultiplyAdd(fa, vra, Vector512.FusedMultiplyAdd(fb, vrb, vfx));
+                        Vector512<int> q = Avx512F.ConvertToVector512Int32(v);
+                        q = Vector512.Min(Vector512.Max(q, Vector512<int>.Zero), Vector512.Create(255));
+                        Avx512F.ConvertToVector128Byte(q).Store(po + i);
+                    }
+                }
+
+                for (; i < end; i++)
+                {
+                    float v = MathF.FusedMultiplyAdd(pa[i], ra, MathF.FusedMultiplyAdd(pb[i], rb, fx));
+                    po[i] = (byte)Math.Clamp((int)MathF.Round(v, MidpointRounding.ToEven), 0, 255);
+                }
+            });
+        }
+
+        return o;
+    }
+}
+
+/// <summary><c>QLinearGlobalAveragePool</c>: <c>float(Σx − zx·n) · (sx / (sy·n))</c>, requantized.</summary>
+internal sealed class QGapStep(float sy, int zy) : Step
+{
+    public override string Kind => "QGap";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        int n = a.N, c = a.C, hw = a.Pixels;
+        QValue o = QValue.Bytes([n, c, 1, 1], true, sy, zy);
+        float k = a.Scale / (sy * hw);
+        var sums = new long[c];
+        for (int img = 0; img < n; img++)
+        {
+            Array.Clear(sums);
+            byte[] u = a.U8!;
+            int baseIdx = img * hw * c;
+            for (int p = 0; p < hw; p++)
+            {
+                int o0 = baseIdx + p * c;
+                for (int ch = 0; ch < c; ch++)
+                {
+                    sums[ch] += u[o0 + ch];
+                }
+            }
+
+            for (int ch = 0; ch < c; ch++)
+            {
+                o.U8![img * c + ch] = Requant.One(sums[ch] - (long)a.Zero * hw, k, zy);
+            }
+        }
+
+        return o;
+    }
+}
+
+/// <summary>Channel concatenation of byte tensors, each through its requantization table (or copied).</summary>
+internal sealed class QConcatStep(byte[]?[] tables, float scale, int zero) : Step
+{
+    public override string Kind => "QConcat";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a0 = x[0];
+        int ctot = x.Sum(v => v.C);
+        int[] shape = (int[])a0.Shape.Clone();
+        shape[1] = ctot;
+        QValue o = QValue.Bytes(shape, true, scale, zero);
+        int pixels = a0.N * a0.Pixels;
+        byte[] d = o.U8!;
+        Parallelism.For(pixels, (long)pixels * ctot, (s, e) =>
+        {
+            for (int p = s; p < e; p++)
+            {
+                int off = p * ctot;
+                for (int i = 0; i < x.Length; i++)
+                {
+                    int c = x[i].C;
+                    byte[] src = x[i].U8!;
+                    byte[]? t = tables[i];
+                    if (t is null)
+                    {
+                        Buffer.BlockCopy(src, p * c, d, off, c);
+                    }
+                    else
+                    {
+                        for (int ch = 0; ch < c; ch++)
+                        {
+                            d[off + ch] = t[src[p * c + ch]];
+                        }
+                    }
+
+                    off += c;
+                }
+            }
+        });
+        return o;
+    }
+}
+
+/// <summary>
+/// <c>QuantizeLinear(Mul(x, gate))</c> with <c>x</c> a byte tensor read through a float table and
+/// <c>gate</c> a float <c>[N, C, 1, 1]</c> (a squeeze-excite gate), straight to bytes.
+/// </summary>
+internal sealed class QMulGateStep(float[] table, float scale, int zero) : Step
+{
+    public override string Kind => "QMulGate";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0], g = x[1];
+        int c = a.C, hw = a.Pixels;
+        QValue o = QValue.Bytes(a.Shape, true, scale, zero);
+        byte[] s = a.U8!, d = o.U8!;
+        float[] gate = g.F!;
+        bool perChannel = g.Length == a.N * c;
+        Parallelism.For(a.N * hw, (long)a.Length, (b, e) =>
+        {
+            for (int p = b; p < e; p++)
+            {
+                int img = p / hw;
+                int off = p * c;
+                for (int ch = 0; ch < c; ch++)
+                {
+                    float gv = perChannel ? gate[img * c + ch] : gate[off + ch];
+                    d[off + ch] = Requant.Quantize(table[s[off + ch]] * gv, scale, zero);
+                }
+            }
+        });
+        return o;
+    }
+}
+
+/// <summary>Max pool on bytes (valid only through a non-decreasing table, which the compiler checks).</summary>
+internal sealed class MaxPoolU8Step(ConvGeometry g) : Step
+{
+    public override string Kind => "MaxPool";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        int n = a.N, h = a.H, w = a.W, c = a.C;
+        (int oh, int ow, int pt, int pl) = g.Output(h, w);
+        QValue o = QValue.Bytes([n, c, oh, ow], true, a.Scale, a.Zero);
+        byte[] s = a.U8!, d = o.U8!;
+        Parallelism.For(n * oh, (long)n * oh * ow * c * 4, (b, e) =>
+        {
+            for (int r = b; r < e; r++)
+            {
+                int img = r / oh, oy = r - img * oh;
+                for (int ox = 0; ox < ow; ox++)
+                {
+                    Span<byte> dst = d.AsSpan(((img * oh + oy) * ow + ox) * c, c);
+                    bool first = true;
+                    for (int ky = 0; ky < g.Kh; ky++)
+                    {
+                        int iy = oy * g.Sh - pt + ky;
+                        if ((uint)iy >= (uint)h)
+                        {
+                            continue;
+                        }
+
+                        for (int kx = 0; kx < g.Kw; kx++)
+                        {
+                            int ix = ox * g.Sw - pl + kx;
+                            if ((uint)ix >= (uint)w)
+                            {
+                                continue;
+                            }
+
+                            ReadOnlySpan<byte> src = s.AsSpan(((img * h + iy) * w + ix) * c, c);
+                            if (first)
+                            {
+                                src.CopyTo(dst);
+                                first = false;
+                            }
+                            else
+                            {
+                                TensorPrimitives.Max(src, dst, dst);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        return o;
+    }
+}
+
+/// <summary><c>Resize</c> nearest / asymmetric / floor by constant scales, on bytes or floats.</summary>
+internal sealed class ResizeNearestStep(float sh, float sw) : Step
+{
+    public override string Kind => "Resize";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        int n = a.N, h = a.H, w = a.W, c = a.C;
+        int oh = (int)MathF.Floor(h * sh), ow = (int)MathF.Floor(w * sw);
+        QValue o = a.U8 is not null ? QValue.Bytes([n, c, oh, ow], true, a.Scale, a.Zero) : QValue.Floats([n, c, oh, ow], true);
+        var xs = new int[ow];
+        for (int ox = 0; ox < ow; ox++)
+        {
+            xs[ox] = Math.Min(w - 1, (int)MathF.Floor(ox / sw));
+        }
+
+        Parallelism.For(n * oh, (long)n * oh * ow * c, (b, e) =>
+        {
+            for (int r = b; r < e; r++)
+            {
+                int img = r / oh, oy = r - img * oh;
+                int iy = Math.Min(h - 1, (int)MathF.Floor(oy / sh));
+                for (int ox = 0; ox < ow; ox++)
+                {
+                    int si = ((img * h + iy) * w + xs[ox]) * c, di = ((img * oh + oy) * ow + ox) * c;
+                    if (a.U8 is not null)
+                    {
+                        Buffer.BlockCopy(a.U8, si, o.U8!, di, c);
+                    }
+                    else
+                    {
+                        Array.Copy(a.F!, si, o.F!, di, c);
+                    }
+                }
+            }
+        });
+        return o;
+    }
+}
+
+// ───────────────────────────────── float steps ─────────────────────────────────
+
+/// <summary>Float convolution, channels-last: depthwise k×k directly, others as im2col + GEMM.</summary>
+internal sealed class FConvStep : Step
+{
+    private readonly float[] _wT;   // [K][Cout] (depthwise: [taps][C])
+    private readonly float[]? _bias;
+    private readonly ConvGeometry _g;
+    private readonly bool _depthwise;
+    private readonly int _cout, _cin;
+
+    public FConvStep(float[] w, float[]? bias, int cout, int cinPerGroup, ConvGeometry g, bool depthwise)
+    {
+        _g = g;
+        _depthwise = depthwise;
+        _cout = cout;
+        _cin = cinPerGroup;
+        _bias = bias;
+        int taps = g.Kh * g.Kw;
+        int k = depthwise ? taps : cinPerGroup * taps;
+        _wT = new float[k * cout];
+        for (int c = 0; c < cout; c++)
+        {
+            for (int ci = 0; ci < (depthwise ? 1 : cinPerGroup); ci++)
+            {
+                for (int t = 0; t < taps; t++)
+                {
+                    int kk = depthwise ? t : t * cinPerGroup + ci;
+                    _wT[kk * cout + c] = w[(c * (depthwise ? 1 : cinPerGroup) + ci) * taps + t];
+                }
+            }
+        }
+    }
+
+    public override string Kind => _depthwise ? "FConvDw" : "FConv";
+
+    public override unsafe QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        if (!a.ChannelsLast)
+        {
+            a = ToChannelsLast(a);
+        }
+
+        int n = a.N, h = a.H, w = a.W, c = a.C;
+        (int oh, int ow, int pt, int pl) = _g.Output(h, w);
+        int[] shape = a.Shape.Length == 3 ? [n, _cout, ow] : [n, _cout, oh, ow];
+        QValue o = QValue.Floats(shape, true);
+        if (_depthwise)
+        {
+            Depthwise(a, o, oh, ow, pt, pl);
+        }
+        else if (_g.Kh * _g.Kw == 1 && _g.Sh == 1 && _g.Sw == 1)
+        {
+            int rows = n * h * w;
+            Gemm.Multiply(rows, _cout, c, a.F, c, _wT, _cout, o.F, _cout);
+            AddBias(o.F!, rows);
+        }
+        else
+        {
+            int k = c * _g.Kh * _g.Kw;
+            int rows = n * oh * ow;
+            float[] col = ArrayPool<float>.Shared.Rent(rows * k);
+            for (int r = 0; r < rows; r++)
+            {
+                int img = r / (oh * ow), rem = r - img * oh * ow, oy = rem / ow, ox = rem - oy * ow;
+                int t = 0;
+                for (int ky = 0; ky < _g.Kh; ky++)
+                {
+                    int iy = oy * _g.Sh - pt + ky;
+                    for (int kx = 0; kx < _g.Kw; kx++, t += c)
+                    {
+                        int ix = ox * _g.Sw - pl + kx;
+                        Span<float> d = col.AsSpan(r * k + t, c);
+                        if ((uint)iy < (uint)h && (uint)ix < (uint)w)
+                        {
+                            a.F.AsSpan(((img * h + iy) * w + ix) * c, c).CopyTo(d);
+                        }
+                        else
+                        {
+                            d.Clear();
+                        }
+                    }
+                }
+            }
+
+            Gemm.Multiply(rows, _cout, k, col, k, _wT, _cout, o.F, _cout);
+            ArrayPool<float>.Shared.Return(col);
+            AddBias(o.F!, rows);
+        }
+
+        if (!ReferenceEquals(a, x[0]))
+        {
+            a.Release();
+        }
+
+        return o;
+    }
+
+    private void AddBias(float[] o, int rows)
+    {
+        if (_bias is null)
+        {
+            return;
+        }
+
+        for (int r = 0; r < rows; r++)
+        {
+            TensorPrimitives.Add(o.AsSpan(r * _cout, _cout), _bias, o.AsSpan(r * _cout, _cout));
+        }
+    }
+
+    private unsafe void Depthwise(QValue a, QValue o, int oh, int ow, int pt, int pl)
+    {
+        int n = a.N, h = a.H, w = a.W, c = a.C;
+        int kh = _g.Kh, kw = _g.Kw, sh = _g.Sh, sw = _g.Sw;
+        float[] src = a.F!, dst = o.F!, wt = _wT;
+        float[] bias = _bias ?? new float[c];
+        Parallelism.For(n * oh, (long)n * oh * ow * c * kh * kw, (b, e) =>
+        {
+            fixed (float* ps = src, pd = dst, pw = wt, pb = bias)
+            {
+                for (int r = b; r < e; r++)
+                {
+                    int img = r / oh, oy = r - img * oh;
+                    for (int ox = 0; ox < ow; ox++)
+                    {
+                        float* od = pd + ((long)(img * oh + oy) * ow + ox) * c;
+                        int ch = 0;
+                        for (; ch + 16 <= c; ch += 16)
+                        {
+                            Vector512<float> s = Vector512.Load(pb + ch);
+                            for (int ky = 0; ky < kh; ky++)
+                            {
+                                int iy = oy * sh - pt + ky;
+                                if ((uint)iy >= (uint)h)
+                                {
+                                    continue;
+                                }
+
+                                for (int kx = 0; kx < kw; kx++)
+                                {
+                                    int ix = ox * sw - pl + kx;
+                                    if ((uint)ix >= (uint)w)
+                                    {
+                                        continue;
+                                    }
+
+                                    s = Vector512.FusedMultiplyAdd(Vector512.Load(ps + ((long)(img * h + iy) * w + ix) * c + ch), Vector512.Load(pw + (ky * kw + kx) * c + ch), s);
+                                }
+                            }
+
+                            s.Store(od + ch);
+                        }
+
+                        for (; ch < c; ch++)
+                        {
+                            float s = pb[ch];
+                            for (int ky = 0; ky < kh; ky++)
+                            {
+                                int iy = oy * sh - pt + ky;
+                                for (int kx = 0; kx < kw; kx++)
+                                {
+                                    int ix = ox * sw - pl + kx;
+                                    if ((uint)iy < (uint)h && (uint)ix < (uint)w)
+                                    {
+                                        s = MathF.FusedMultiplyAdd(ps[((long)(img * h + iy) * w + ix) * c + ch], pw[(ky * kw + kx) * c + ch], s);
+                                    }
+                                }
+                            }
+
+                            od[ch] = s;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    internal static QValue ToChannelsLast(QValue a)
+    {
+        QValue o = QValue.Floats(a.Shape, true);
+        int c = a.C, hw = a.Pixels;
+        for (int img = 0; img < a.N; img++)
+        {
+            for (int ch = 0; ch < c; ch++)
+            {
+                int s0 = (img * c + ch) * hw, d0 = img * hw * c + ch;
+                for (int p = 0; p < hw; p++)
+                {
+                    o.F![d0 + p * c] = a.F![s0 + p];
+                }
+            }
+        }
+
+        return o;
+    }
+}
+
+/// <summary>Float element-wise unary operators (ONNX Runtime's formulas).</summary>
+internal enum FUnary
+{
+    Relu,
+    Sigmoid,
+    HardSigmoid,
+    GeluTanh,
+}
+
+internal static class FloatOps
+{
+    private static readonly float GeluB = (float)Math.Sqrt(2 / Math.PI);
+    private static readonly float GeluC = 0.044715f * GeluB;
+
+    /// <summary>One value of a unary operator (also how byte tables are built).</summary>
+    public static float Apply(FUnary op, float v, float alpha, float beta) => op switch
+    {
+        FUnary.Relu => MathF.Max(v, 0f),
+        FUnary.Sigmoid => (float)(1.0 / (1.0 + Math.Exp(-(double)v))),
+        FUnary.HardSigmoid => MathF.Max(0f, MathF.Min(1f, alpha * v + beta)),
+        FUnary.GeluTanh => 0.5f * v * ((float)Math.Tanh(v * (GeluC * v * v + GeluB)) + 1f),
+        _ => throw new ArgumentOutOfRangeException(nameof(op)),
+    };
+}
+
+internal sealed class FUnaryStep(FUnary op, float alpha, float beta) : Step
+{
+    public override string Kind => op.ToString();
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        QValue o = QValue.Floats(a.Shape, a.ChannelsLast);
+        float[] s = a.F!, d = o.F!;
+        switch (op)
+        {
+            case FUnary.Relu:
+                TensorPrimitives.Max(s.AsSpan(0, a.Length), 0f, d.AsSpan(0, a.Length));
+                break;
+            default:
+                Parallelism.For(a.Length, a.Length * 8L, (b, e) =>
+                {
+                    for (int i = b; i < e; i++)
+                    {
+                        d[i] = FloatOps.Apply(op, s[i], alpha, beta);
+                    }
+                });
+                break;
+        }
+
+        return o;
+    }
+}
+
+/// <summary>Float Add / Mul with the broadcasts these graphs use.</summary>
+internal sealed class FBinaryStep(bool mul, float[]? constant) : Step
+{
+    public override string Kind => mul ? "Mul" : "Add";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        QValue o = QValue.Floats(a.Shape, a.ChannelsLast);
+        Span<float> d = o.F.AsSpan(0, a.Length), s = a.F.AsSpan(0, a.Length);
+        if (constant is not null)
+        {
+            int inner = constant.Length;
+            if (inner == 1)
+            {
+                if (mul) TensorPrimitives.Multiply(s, constant[0], d);
+                else TensorPrimitives.Add(s, constant[0], d);
+            }
+            else
+            {
+                for (int i = 0; i < a.Length; i += inner)
+                {
+                    if (mul) TensorPrimitives.Multiply(s.Slice(i, inner), constant, d.Slice(i, inner));
+                    else TensorPrimitives.Add(s.Slice(i, inner), constant, d.Slice(i, inner));
+                }
+            }
+
+            return o;
+        }
+
+        QValue b = x[1];
+        if (b.Length == a.Length)
+        {
+            if (mul) TensorPrimitives.Multiply(s, b.F.AsSpan(0, a.Length), d);
+            else TensorPrimitives.Add(s, b.F.AsSpan(0, a.Length), d);
+            return o;
+        }
+
+        if (a.ChannelsLast && b.Length == a.N * a.C)
+        {
+            int c = a.C, hw = a.Pixels;
+            for (int p = 0; p < a.N * hw; p++)
+            {
+                ReadOnlySpan<float> g = b.F.AsSpan(p / hw * c, c);
+                if (mul) TensorPrimitives.Multiply(s.Slice(p * c, c), g, d.Slice(p * c, c));
+                else TensorPrimitives.Add(s.Slice(p * c, c), g, d.Slice(p * c, c));
+            }
+
+            return o;
+        }
+
+        throw new NotSupportedException($"{Kind} {Name}: unsupported broadcast {string.Join('x', a.Shape)} by {string.Join('x', b.Shape)}.");
+    }
+}
+
+/// <summary>
+/// Mean over H and W (<c>GlobalAveragePool</c>, <c>ReduceMean</c> axes 2,3) or over H alone (axes 2).
+/// Over H·W it reproduces ONNX Runtime's float sum exactly: <c>ReduceMean</c> is Eigen's
+/// vectorized <c>sum()</c> of each NCHW channel row (SSE packets of four: the elements before the
+/// row's first 16-byte boundary are added last, two packet accumulators over pairs of packets,
+/// then a fifth packet if one is left, the horizontal <c>(a0+a2)+(a1+a3)</c>, the unaligned head
+/// and the tail), then a division by H·W. The detector's squeeze-excite means feed a
+/// requantization, so a different order would move bytes.
+/// </summary>
+internal sealed class FMeanStep(bool overWidth, bool keepDims) : Step
+{
+    public override string Kind => "Mean";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        int n = a.N, c = a.C, h = a.H, w = a.W;
+        float[] s = a.F!;
+        if (overWidth)
+        {
+            QValue o = QValue.Floats(keepDims ? [n, c, 1, 1] : [n, c], true);
+            int hw = h * w;
+            Parallelism.For(n * c, (long)n * c * hw, (b, e) =>
+            {
+                for (int i = b; i < e; i++)
+                {
+                    int img = i / c, ch = i - img * c;
+                    o.F![i] = EigenSum(s, img * hw * c + ch, c, hw, (long)i * hw) / hw;
+                }
+            });
+            return o;
+        }
+        else
+        {
+            QValue o = QValue.Floats(keepDims ? [n, c, 1, w] : [n, c, w], true);
+            for (int img = 0; img < n; img++)
+            {
+                for (int xw = 0; xw < w; xw++)
+                {
+                    Span<float> d = o.F.AsSpan((img * w + xw) * c, c);
+                    d.Clear();
+                    for (int y = 0; y < h; y++)
+                    {
+                        TensorPrimitives.Add(d, s.AsSpan(((img * h + y) * w + xw) * c, c), d);
+                    }
+
+                    TensorPrimitives.Divide(d, h, d);
+                }
+            }
+
+            return o;
+        }
+    }
+
+    /// <summary>Eigen's SSE <c>redux</c> sum of <paramref name="count"/> values <paramref name="stride"/> apart, whose NCHW position is <paramref name="nchwOffset"/>.</summary>
+    internal static float EigenSum(float[] x, int start, int stride, int count, long nchwOffset)
+    {
+        int head = (int)((4 - (nchwOffset & 3)) & 3);
+        head = Math.Min(head, count);
+        int size2 = (count - head) / 8 * 8, size1 = (count - head) / 4 * 4;
+        int end2 = head + size2, end1 = head + size1;
+        float At(int i) => x[start + i * stride];
+        if (size1 == 0)
+        {
+            float r = At(0);
+            for (int i = 1; i < count; i++)
+            {
+                r += At(i);
+            }
+
+            return r;
+        }
+
+        float p0 = At(head), p1 = At(head + 1), p2 = At(head + 2), p3 = At(head + 3);
+        if (size1 > 4)
+        {
+            float q0 = At(head + 4), q1 = At(head + 5), q2 = At(head + 6), q3 = At(head + 7);
+            for (int i = head + 8; i < end2; i += 8)
+            {
+                p0 += At(i);
+                p1 += At(i + 1);
+                p2 += At(i + 2);
+                p3 += At(i + 3);
+                q0 += At(i + 4);
+                q1 += At(i + 5);
+                q2 += At(i + 6);
+                q3 += At(i + 7);
+            }
+
+            p0 += q0;
+            p1 += q1;
+            p2 += q2;
+            p3 += q3;
+            if (end1 > end2)
+            {
+                p0 += At(end2);
+                p1 += At(end2 + 1);
+                p2 += At(end2 + 2);
+                p3 += At(end2 + 3);
+            }
+        }
+
+        float res = (p0 + p2) + (p1 + p3);
+        for (int i = 0; i < head; i++)
+        {
+            res += At(i);
+        }
+
+        for (int i = end1; i < count; i++)
+        {
+            res += At(i);
+        }
+
+        return res;
+    }
+}
+
+/// <summary><c>ConvTranspose</c> with kernel = stride, no padding, group 1 (the DB head's 2× upsampling).</summary>
+internal sealed class FConvTransposeStep : Step
+{
+    private readonly float[] _w; // [Cin][kh·kw·Cout] as (ky, kx, co)
+    private readonly int _cin, _cout, _k;
+
+    public FConvTransposeStep(float[] w, int cin, int cout, int k)
+    {
+        _cin = cin;
+        _cout = cout;
+        _k = k;
+        _w = new float[cin * k * k * cout];
+        for (int ci = 0; ci < cin; ci++)
+        {
+            for (int co = 0; co < cout; co++)
+            {
+                for (int t = 0; t < k * k; t++)
+                {
+                    _w[ci * k * k * cout + t * cout + co] = w[(ci * cout + co) * k * k + t];
+                }
+            }
+        }
+    }
+
+    public override string Kind => "ConvTranspose";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        int n = a.N, h = a.H, w = a.W;
+        int oh = h * _k, ow = w * _k, cols = _k * _k * _cout;
+        QValue o = QValue.Floats([n, _cout, oh, ow], true);
+        int rows = n * h * w;
+        float[] tmp = ArrayPool<float>.Shared.Rent(rows * cols);
+        Gemm.Multiply(rows, cols, _cin, a.F, _cin, _w, cols, tmp, cols);
+        float[] d = o.F!;
+        for (int r = 0; r < rows; r++)
+        {
+            int img = r / (h * w), rem = r - img * h * w, y = rem / w, xx = rem - y * w;
+            for (int ky = 0; ky < _k; ky++)
+            {
+                for (int kx = 0; kx < _k; kx++)
+                {
+                    Array.Copy(tmp, r * cols + (ky * _k + kx) * _cout, d, ((img * oh + y * _k + ky) * ow + xx * _k + kx) * _cout, _cout);
+                }
+            }
+        }
+
+        ArrayPool<float>.Shared.Return(tmp);
+        return o;
+    }
+}
+
+/// <summary>Float channel concatenation.</summary>
+internal sealed class FConcatStep : Step
+{
+    public override string Kind => "Concat";
+
+    public override QValue Run(QValue[] x)
+    {
+        int ctot = x.Sum(v => v.C);
+        int[] shape = (int[])x[0].Shape.Clone();
+        shape[1] = ctot;
+        QValue o = QValue.Floats(shape, true);
+        int pixels = x[0].N * x[0].Pixels;
+        for (int p = 0; p < pixels; p++)
+        {
+            int off = p * ctot;
+            foreach (QValue v in x)
+            {
+                Array.Copy(v.F!, p * v.C, o.F!, off, v.C);
+                off += v.C;
+            }
+        }
+
+        return o;
+    }
+}
+
+/// <summary><c>MatMul</c> of a row-major float tensor by a constant matrix, with an optional bias row.</summary>
+internal sealed class FMatMulStep(float[] w, int k, int m) : Step
+{
+    public override string Kind => "MatMul";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        int rows = a.Length / k;
+        int[] shape = (int[])a.Shape.Clone();
+        shape[^1] = m;
+        QValue o = QValue.Floats(shape, false);
+        Gemm.Multiply(rows, m, k, a.F, k, w, m, o.F, m);
+        return o;
+    }
+}
+
+/// <summary>Softmax over the last axis of a row-major tensor.</summary>
+internal sealed class FSoftmaxStep : Step
+{
+    public override string Kind => "Softmax";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        int inner = a.Shape[^1], rows = a.Length / inner;
+        QValue o = QValue.Floats(a.Shape, false);
+        for (int r = 0; r < rows; r++)
+        {
+            TensorPrimitives.SoftMax(a.F.AsSpan(r * inner, inner), o.F.AsSpan(r * inner, inner));
+        }
+
+        return o;
+    }
+}
+
+/// <summary>
+/// <c>Transpose(perm=[0,2,1])</c> of a channels-last NCL tensor: its storage already is the
+/// row-major NLC result, so this is a relabelling.
+/// </summary>
+internal sealed class RelabelStep : Step
+{
+    public override string Kind => "Transpose";
+
+    public override QValue Run(QValue[] x)
+    {
+        QValue a = x[0];
+        return a.Alias([a.Shape[0], a.Shape[2], a.Shape[1]], false);
+    }
+}
