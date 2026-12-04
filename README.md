@@ -239,6 +239,66 @@ a classifier of your own plugs in through `new PageRouter<T>(nano, result => …
 `nano-ocr classify` (`--no-model` for the rules alone) prints the model's probabilities and every
 signal per page for tuning on your own documents.
 
+## SumoOCR tiny
+
+`NanoOcr.Sumo` is a second engine: a pure C# port of [SumoOCR](https://huggingface.co/docsumo/sumoOCR-tiny)
+(`sumoocr` 1.0.0, Docsumo) — an INT8 QDQ DB text detector and a CTC line recognizer (758 classes),
+with page orientation by sampled re-reads, adaptive detector resolution and line levelling. It
+returns text lines with boxes (no layout or markdown). The models are not embedded:
+`SumoModels.Load()` downloads them once from Hugging Face at a pinned revision
+(`HuggingFaceDownloader`, every file checked against its SHA-256) into a cache folder.
+
+```csharp
+using NanoOcr.Sumo;
+
+var sumo = SumoOcr.Create();                       // downloads docsumo/sumoOCR-tiny on first use
+foreach (SumoLine line in sumo.Read("invoice.png"))
+    Console.WriteLine($"{line.Confidence:F2} {line.Text}");
+```
+
+```shell
+nano-ocr sumo invoice.png                  # one line of text per detected line
+nano-ocr sumo --format json *.png          # text, confidence and box per line
+nano-ocr sumo --bench --threads 1 page.png # warm timings (--profile: stages and operators)
+```
+
+The quantized graphs run on NanoOCR's own `QdqSession`: u8×s8 convolutions on VNNI (512-bit where
+the CPU has AVX-512 VNNI), exact integer sums and ONNX Runtime's requantization, float operators
+where the graph is float, and ORT's own arithmetic where a decision depends on it (MLAS's tanh for
+`Gelu`, the channels-last `ReduceMean` order of `ORT_ENABLE_ALL`). Validated against the Python
+package (onnxruntime 1.29, OpenCV 5.0) on 11 pages, including the invoice turned 90/180/270°, a
+grayscale and a JPEG page:
+
+| Check | Result |
+| --- | --- |
+| every node of both models vs ONNX Runtime (919 tensors) | all 70 MB of quantized tensors byte-identical; floats within 1.4e-7 (detector), 3.8e-6 (recognizer) |
+| detector post-processing (contours, min-area rectangles, box scores, unclip) | identical |
+| line crops (OpenCV `warpPerspective` cubic/linear, `INTER_AREA`, `INTER_CUBIC`) | 0 bytes differ on all 11 pages |
+| CTC decoding, case pairs, levelling and reading order | identical |
+| final lines | **every line's text and box identical** on all 11 pages |
+
+### Performance against the original and against NanoOCR
+
+4-vCPU shared VM (Intel Xeon @ 2.10 GHz, AVX-512 VNNI), warm, best of 7 (two interleaved rounds,
+both shown), the image already decoded in every column. Python's `threads=1` pins ONNX Runtime
+only; its OpenCV calls still use every core.
+
+| page | Python SumoOCR, 1 thread | **C# SumoOCR, 1 thread** | Python SumoOCR, 4 threads | **C# SumoOCR, 4 threads** | NanoOCR (Indra), 1 / 4 threads |
+| --- | --- | --- | --- | --- | --- |
+| invoice (108 lines) | 447 / 383 | 380 / 390 | 344 / 370 | 160 / 156 | 362 / 129 |
+| two-column 1700×2200 | 334 / 379 | 303 / 304 | 252 / 272 | 137 / 134 | 160 / 72 |
+| skewed | 372 / 359 | 303 / 295 | 258 / 250 | 125 / 122 | 186 / 79 |
+| rotated 90° | 651 / 620 | 603 / 668 | 499 / 488 | 259 / 259 | 169 / 82 |
+| Chinese (1 line) | 190 / 175 | 150 / 164 | 140 / 132 | 71 / 85 | 74 / 35 |
+| math (4 lines) | 169 / 157 | 136 / 148 | 110 / 109 | 73 / 74 | 65 / 32 |
+
+(ms.) On one thread the port is faster in 10 of the 12 page-rounds, by 6-21%; the two others
+(invoice and rotated, round 2) are 2% and 8% slower, inside this VM's run-to-run spread. On four
+threads it is 1.5-2.4× faster. Per model on one thread, against ONNX Runtime's own profile of the same inputs:
+detector 158 ms vs 238, recognizer 166 vs 211. NanoOCR's Indra pipeline remains the faster engine
+on these pages (and adds layout, reading order and markdown); SumoOCR's recognizer reads lines
+at a fixed 40-px height with a larger detector input, and a turned page costs it extra reads.
+
 ## Validation
 
 Three layers of checks, each against the original implementation running in the same container
@@ -295,6 +355,8 @@ src/NanoOcr/             the library (NuGet: NanoOCR)
   Pipeline/              the Indra pipeline (one file per Python module)
   Models/Assets/         the embedded models (Indra's under OpenRAIL-M, see MODEL_LICENSE; pagetype.onnx Apache-2.0)
   Routing/               PageClassifier and PageRouter
+  Sumo/                  SumoOCR tiny: models + Hugging Face download, pipeline
+  Quantized/             QdqSession: INT8 QDQ graphs (VNNI kernels, requantization)
   NanoOCR.cs             the PaddleOCR-style API
 src/NanoOcr.Cli/         nano-ocr (NuGet: NanoOCR.Cli, a .NET tool)
 tests/NanoOcr.Tests/     parity and unit tests
