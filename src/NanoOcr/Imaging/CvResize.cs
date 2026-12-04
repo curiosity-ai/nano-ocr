@@ -13,6 +13,12 @@ public enum Interpolation
 
     /// <summary><c>cv2.INTER_AREA</c>.</summary>
     Area,
+
+    /// <summary>
+    /// <c>cv2.INTER_CUBIC</c>, OpenCV's own kernel (<see cref="CvResize.Cubic"/>). The pip wheels hand
+    /// 8-bit cubic resizes to Intel IPP, which differs from it by at most one level on some pixels.
+    /// </summary>
+    Cubic,
 }
 
 /// <summary>
@@ -41,6 +47,11 @@ public static class CvResize
     /// <summary>Resizes to <paramref name="width"/> × <paramref name="height"/>.</summary>
     public static GrayImage Resize(GrayImage src, int width, int height, Interpolation interpolation)
     {
+        if (interpolation == Interpolation.Cubic)
+        {
+            return new GrayImage(width, height, Cubic(src.Pixels, src.Width, src.Height, 1, width, height));
+        }
+
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
         if (width == src.Width && height == src.Height)
@@ -54,7 +65,40 @@ public static class CvResize
     }
 
     /// <summary>
-    /// <see cref="Resize"/> into an existing image of the target size (a pooled one, say); every
+    /// Resizes a BGR image. OpenCV's linear and area kernels treat each channel of an interleaved
+    /// image on its own with the same tables (<c>xofs[dx·cn + k] = sx·cn + k</c>), so this resizes
+    /// the three planes and interleaves them; the bytes are those of <c>cv2.resize</c> on the colour image.
+    /// </summary>
+    public static BgrImage Resize(BgrImage src, int width, int height, Interpolation interpolation)
+    {
+        if (interpolation == Interpolation.Cubic)
+        {
+            return new BgrImage(width, height, Cubic(src.Pixels, src.Width, src.Height, 3, width, height));
+        }
+
+        if (width == src.Width && height == src.Height)
+        {
+            return src.Clone();
+        }
+
+        var planes = new GrayImage[3];
+        Parallelism.For(3, (long)src.Width * src.Height * 3, (c0, c1) =>
+        {
+            for (int c = c0; c < c1; c++)
+            {
+                GrayImage plane = GrayImage.Rent(src.Width, src.Height);
+                src.ExtractPlane(c, plane.Pixels);
+                var o = new GrayImage(width, height);
+                ResizeInto(plane, o, interpolation);
+                plane.Return();
+                planes[c] = o;
+            }
+        });
+        return BgrImage.FromPlanes(planes[0], planes[1], planes[2]);
+    }
+
+    /// <summary>
+    /// <see cref="Resize(GrayImage, int, int, Interpolation)"/> into an existing image of the target size (a pooled one, say); every
     /// pixel of <paramref name="dst"/> is written.
     /// </summary>
     internal static void ResizeInto(GrayImage src, GrayImage dst, Interpolation interpolation)
@@ -95,6 +139,151 @@ public static class CvResize
     }
 
     /// <summary>OpenCV's <c>saturate_cast&lt;int&gt;(double)</c>: round half to even.</summary>
+    /// <summary>
+    /// <c>resize(INTER_CUBIC)</c> of 8-bit interleaved pixels without IPP (<c>resizeGeneric_</c> with
+    /// <c>HResizeCubic&lt;uchar, int, short&gt;</c> and <c>VResizeCubic</c>): Keys weights (A = −0.75)
+    /// in 11-bit fixed point, the horizontal pass in integers with taps folded back inside the row by
+    /// whole pixels, the vertical pass on 128-bit lanes in float (<c>S0·b0 + (S1·b1 + (S2·b2 + S3·b3))</c>,
+    /// unfused, rounded half to even) and the row's last <c>width·cn mod 8</c> bytes in integers,
+    /// <c>(v + 2²¹) ≫ 22</c>.
+    /// </summary>
+    internal static byte[] Cubic(byte[] src, int sw, int sh, int cn, int dw, int dh)
+    {
+        const int K = 4;
+        if (sw == dw && sh == dh)
+        {
+            return src.AsSpan(0, sw * sh * cn).ToArray();
+        }
+
+        double scaleX = 1.0 / ((double)dw / sw), scaleY = 1.0 / ((double)dh / sh);
+        int width = dw * cn, swidth = sw * cn;
+        int xmin = 0, xmax = dw;
+        var xofs = new int[width];
+        var alpha = new short[width * K];
+        Span<float> cbuf = stackalloc float[K];
+        for (int dx = 0; dx < dw; dx++)
+        {
+            float fx = (float)(((dx + 0.5) * scaleX) - 0.5);
+            int sx = (int)MathF.Floor(fx);
+            fx -= sx;
+            if (sx < 1)
+            {
+                xmin = dx + 1;
+            }
+
+            if (sx + 2 >= sw)
+            {
+                xmax = Math.Min(xmax, dx);
+            }
+
+            CubicCoefficients(fx, cbuf);
+            for (int k = 0; k < cn; k++)
+            {
+                xofs[(dx * cn) + k] = (sx * cn) + k;
+                for (int j = 0; j < K; j++)
+                {
+                    alpha[(((dx * cn) + k) * K) + j] = SaturateShort(cbuf[j] * CoefScale);
+                }
+            }
+        }
+
+        var yofs = new int[dh];
+        var beta = new short[dh * K];
+        for (int dy = 0; dy < dh; dy++)
+        {
+            float fy = (float)(((dy + 0.5) * scaleY) - 0.5);
+            int sy = (int)MathF.Floor(fy);
+            fy -= sy;
+            yofs[dy] = sy;
+            CubicCoefficients(fy, cbuf);
+            for (int j = 0; j < K; j++)
+            {
+                beta[(dy * K) + j] = SaturateShort(cbuf[j] * CoefScale);
+            }
+        }
+
+        var dst = new byte[width * dh];
+        int xminC = xmin * cn, xmaxC = xmax * cn;
+        Parallelism.For(dh, (long)width * dh * 8, (y0, y1) =>
+        {
+            var rows = new int[K][];
+            for (int k = 0; k < K; k++)
+            {
+                rows[k] = new int[width];
+            }
+
+            for (int dy = y0; dy < y1; dy++)
+            {
+                for (int k = 0; k < K; k++)
+                {
+                    int sy = Math.Clamp(yofs[dy] - 1 + k, 0, sh - 1);
+                    ReadOnlySpan<byte> s = src.AsSpan(sy * swidth, swidth);
+                    int[] d = rows[k];
+                    for (int dx = 0; dx < width; dx++)
+                    {
+                        int sx = xofs[dx] - cn;
+                        int a = dx * K;
+                        int v = 0;
+                        if (dx < xminC || dx >= xmaxC)
+                        {
+                            for (int j = 0; j < K; j++)
+                            {
+                                int sxj = sx + (j * cn);
+                                while (sxj < 0)
+                                {
+                                    sxj += cn;
+                                }
+
+                                while (sxj >= swidth)
+                                {
+                                    sxj -= cn;
+                                }
+
+                                v += s[sxj] * alpha[a + j];
+                            }
+                        }
+                        else
+                        {
+                            v = (s[sx] * alpha[a]) + (s[sx + cn] * alpha[a + 1]) + (s[sx + (2 * cn)] * alpha[a + 2]) + (s[sx + (3 * cn)] * alpha[a + 3]);
+                        }
+
+                        d[dx] = v;
+                    }
+                }
+
+                const float Scale = 1f / (CoefScale * CoefScale);
+                float b0 = beta[dy * K] * Scale, b1 = beta[(dy * K) + 1] * Scale, b2 = beta[(dy * K) + 2] * Scale, b3 = beta[(dy * K) + 3] * Scale;
+                int[] r0 = rows[0], r1 = rows[1], r2 = rows[2], r3 = rows[3];
+                Span<byte> o = dst.AsSpan(dy * width, width);
+                int vec = width / 8 * 8;
+                for (int x = 0; x < vec; x++)
+                {
+                    float v = (r0[x] * b0) + ((r1[x] * b1) + ((r2[x] * b2) + (r3[x] * b3)));
+                    o[x] = (byte)Math.Clamp((int)MathF.Round(v, MidpointRounding.ToEven), 0, 255);
+                }
+
+                int ib0 = beta[dy * K], ib1 = beta[(dy * K) + 1], ib2 = beta[(dy * K) + 2], ib3 = beta[(dy * K) + 3];
+                for (int x = vec; x < width; x++)
+                {
+                    int v = (r0[x] * ib0) + (r1[x] * ib1) + (r2[x] * ib2) + (r3[x] * ib3);
+                    o[x] = (byte)Math.Clamp((v + (1 << 21)) >> 22, 0, 255);
+                }
+            }
+        });
+        return dst;
+    }
+
+    /// <summary><c>interpolateCubic(x, coeffs)</c> (A = −0.75, float, no fused multiply-adds).</summary>
+    private static void CubicCoefficients(float x, Span<float> c)
+    {
+        const float A = -0.75f;
+        float x1 = x + 1, y = 1 - x;
+        c[0] = ((((A * x1) - (5 * A)) * x1) + (8 * A)) * x1 - (4 * A);
+        c[1] = (((((A + 2) * x) - (A + 3)) * x) * x) + 1;
+        c[2] = (((((A + 2) * y) - (A + 3)) * y) * y) + 1;
+        c[3] = 1f - c[0] - c[1] - c[2];
+    }
+
     private static int RoundInt(double v) => (int)Math.Round(v, MidpointRounding.ToEven);
 
     /// <summary>OpenCV's <c>saturate_cast&lt;uchar&gt;(float)</c>: round half to even, then clamp.</summary>

@@ -12,5 +12,7 @@ model folder (`huggingface-cli download datalab-to/indra-ocr --revision v3.1 --l
 | `dump_imaging.py` | `tests/data/reference/imaging/`: OpenCV's resize, warpAffine, connected components, gray decoding and TIFF pages | `ImagingParityTests` |
 | `dump_pipeline.py --models M` | `tests/data/reference/pipeline/`: per document the orientation, skew, upright page, boxes, per-line recognition and final page; for PDFs the renders, text layers and pages in auto and OCR mode; the math page with `--math` | `PipelineParityTests` |
 
+| `dump_sumo.py --models M --what layers\|imaging\|pipeline` | `tests/data/reference/sumo/`: every node of SumoOCR's `det.onnx`/`rec.onnx` from ONNX Runtime (and at `ORT_ENABLE_EXTENDED`), its OpenCV calls (`findContours`, `minAreaRect`, `fillPoly`, `warpPerspective`, cubic resize with and without IPP) and per page every stage of `sumoocr` 1.0.0. Needs `sumoocr` on `PYTHONPATH` and its model folder (`SumoModels.Load()` downloads it) | `SumoLayerParityTests`, `SumoImagingParityTests`, `SumoPipelineParityTests` |
+
 `tests/data/reference/` is git-ignored (a few hundred MB). The parity tests skip, rather than
 fail, when it is absent.

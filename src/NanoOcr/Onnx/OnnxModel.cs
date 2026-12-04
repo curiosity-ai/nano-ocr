@@ -530,6 +530,7 @@ public sealed class OnnxModel
                 }
         }
 
+        t.SourceDataType = dataType;
         return (name, t);
     }
 

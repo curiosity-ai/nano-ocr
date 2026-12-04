@@ -8,7 +8,7 @@ The C# packages (`NanoOCR`, `NanoOCR.Cli`) are published to NuGet by Azure DevOp
 [`.devops/azure-pipelines.yml`](.devops/azure-pipelines.yml), on every push to `main` — the same
 setup as `curiosity-ai/sentence-transformers-sharp`: one CalVer version (`yy.M.<buildId>`) stamped
 on every package of a run via `/p:Version`, the repository README as the package README (so its
-links are absolute GitHub URLs). The tool is a .NET 10 RID-specific tool (`RuntimeIdentifiers` in
+links are absolute GitHub URLs). The tool is a .NET 11 RID-specific tool (`RuntimeIdentifiers` in
 `NanoOcr.Cli.csproj`): `dotnet pack` writes a pointer package and one framework-dependent
 `NanoOCR.Cli.<rid>` package per runtime, and the pipeline pushes the pointer last.
 
@@ -39,6 +39,8 @@ images; PDFium (native, via P/Invoke — the engine pypdfium2 wraps) renders PDF
 | `src/NanoOcr/Routing/` | not Indra: `PageClassifier` (category from the page-type model's verdict checked against the page's reading, or from the reading alone; figures in its doc comment and `tools/pagetype/README.md`) and `PageRouter<TOutput>` (category → recognizer, generic on the output) |
 | `src/NanoOcr/Pipeline/PageType.cs` | not Indra: `PageTypeModel`, NanoOCR's own MobileNetV3-Small page-type classifier (printed / table / handwritten / photo), run on the upright page when `ClassifyPages` is on; trained by `tools/pagetype/` |
 | `src/NanoOcr.Cli/` | `cli.py` (`indra-ocr`; here `nano-ocr`), plus `classify`, `bench` and `bench-gemm` |
+| `src/NanoOcr/Sumo/` | a second engine, SumoOCR tiny (`sumoocr` 1.0.0, `docsumo/sumoOCR-tiny`): `SumoModels` + `HuggingFaceDownloader` (pinned revision, SHA-256 per file), `SumoDetection` (`det.py`), `SumoRecognition` (`rec.py`: `crop_line`, `CTCDecoder`), `SumoOcr` (`ocr.py`); CLI `nano-ocr sumo` |
+| `src/NanoOcr/Quantized/` | ONNX Runtime for INT8 QDQ graphs: `QdqSession` (DQ folded into lazy byte→float tables, Q·Conv·DQ → `QLinearConv`, fusions), `Int8Kernels` (u8×s8 VNNI GEMM, 512-bit on `AvxVnni.V512`), `Steps`, `MlasMath` (MLAS's tanh, exactly) |
 | `src/NanoOcr/Models/Assets/` | the `v3.1` models of `datalab-to/indra-ocr`, embedded as resources (hashes in its README), plus NanoOCR's own `pagetype.onnx` |
 
 Not ported: `viewer.py` (a local web viewer), `bench/opb_indra.py` (OmniParseBench harness), the
@@ -47,7 +49,7 @@ helpers (`encode_targets`, vocabulary builders, label canonicalization).
 
 ## Engineering conventions
 
-- **.NET 10, C# preview.** `System.Numerics.Tensors` (`TensorPrimitives`), `Vector<T>`, x86
+- **.NET 11, C# preview.** `System.Numerics.Tensors` (`TensorPrimitives`), `Vector<T>`, x86
   intrinsics where they pay (AVX2 gathers in the deskew warp), `ArrayPool<T>.Shared` for every
   tensor buffer. Native-AOT compatible: no reflection, JSON through a source-generated context.
 - **Reproduce numpy's float32 semantics exactly** where they decide an output. `Py.cs` holds the
@@ -88,6 +90,21 @@ helpers (`encode_targets`, vocabulary builders, label canonicalization).
   the same `PageElement`s, so a change to how blocks are built shows in the parity tests, and a
   change to the PaddleOCR style shows in `MarkdownTests`. The document-level passes (title, title
   levels, table merging) run in `MarkdownDocument.Finish`, which `NanoOCR` applies per file.
+
+## SumoOCR
+
+`tools/reference/dump_sumo.py` dumps the Python package and ONNX Runtime; the Sumo parity tests
+demand: quantized tensors byte-identical, crops byte-identical (OpenCV's own kernels — IPP's cubic
+resize differs by one level on 0.2% of bytes, so the reference is dumped with IPP off), and every
+final line's text and box identical. Things ONNX Runtime does that decide outputs, reproduced on
+purpose: at `ORT_ENABLE_ALL` the detector runs channels-last and its `ReduceMean` is a sequential
+per-channel sum (`MeanOrder.All`; Eigen's order at `EXTENDED` moves probabilities by up to 0.97 on
+`page_math`); `Gelu(tanh)` is MLAS's rational tanh with FMAs (`MlasMath`, identical on 2.4M
+inputs); ORT's `Sigmoid` is an MLAS approximation that was not reproduced (within 2.5e-7). The
+recognizer's float convolutions run in ORT's NCHWc order, which is CPU-dependent, so recognizer
+agreement is checked against ORT's own spread between optimization levels (`RecognizerAgrees`).
+Performance (best of 7, 1 thread, invoice page): 465 → 353-390 ms over the optimisation commits;
+Python 383-447. Figures and the comparison with NanoOCR are in the README's SumoOCR section.
 
 ## The page-type model
 

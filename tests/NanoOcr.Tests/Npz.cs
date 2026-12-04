@@ -110,9 +110,53 @@ public static partial class Npz
         }
     }
 
+    /// <summary>The arrays of an archive with their raw bytes, dtype and shape (doubles stay doubles).</summary>
+    public static Dictionary<string, NpyArray> LoadRaw(string path)
+    {
+        var result = new Dictionary<string, NpyArray>(StringComparer.Ordinal);
+        using ZipArchive zip = ZipFile.OpenRead(path);
+        foreach (ZipArchiveEntry entry in zip.Entries)
+        {
+            string name = entry.FullName.EndsWith(".npy", StringComparison.Ordinal) ? entry.FullName[..^4] : entry.FullName;
+            using Stream s = entry.Open();
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            byte[] bytes = ms.ToArray();
+            int major = bytes[6];
+            int headerLen = major == 1 ? BitConverter.ToUInt16(bytes, 8) : BitConverter.ToInt32(bytes, 8);
+            int start = major == 1 ? 10 : 12;
+            string header = Encoding.ASCII.GetString(bytes, start, headerLen);
+            string shapeText = Shape().Match(header).Groups[1].Value;
+            int[] shape = shapeText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(int.Parse).ToArray();
+            result[name] = new NpyArray(Descr().Match(header).Groups[1].Value, shape, bytes[(start + headerLen)..]);
+        }
+
+        return result;
+    }
+
     [GeneratedRegex(@"'descr':\s*'([^']+)'")]
     private static partial Regex Descr();
 
     [GeneratedRegex(@"'shape':\s*\(([^)]*)\)")]
     private static partial Regex Shape();
+}
+
+/// <summary>One raw numpy array: dtype string, shape and little-endian data.</summary>
+public sealed record NpyArray(string Descr, int[] Shape, byte[] Data)
+{
+    public int Count => Shape.Aggregate(1, (a, b) => a * b);
+
+    public byte[] Bytes() => Descr is "|u1" or "|i1" or "|b1" ? Data[..Count] : throw new InvalidDataException(Descr);
+
+    public int[] Ints() => Descr switch
+    {
+        "<i4" => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(Data.AsSpan(0, Count * 4)).ToArray(),
+        "<i8" => System.Runtime.InteropServices.MemoryMarshal.Cast<byte, long>(Data.AsSpan(0, Count * 8)).ToArray().Select(v => (int)v).ToArray(),
+        "|u1" => Data[..Count].Select(v => (int)v).ToArray(),
+        _ => throw new InvalidDataException(Descr),
+    };
+
+    public float[] Floats() => Descr == "<f4" ? System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(Data.AsSpan(0, Count * 4)).ToArray() : throw new InvalidDataException(Descr);
+
+    public double[] Doubles() => Descr == "<f8" ? System.Runtime.InteropServices.MemoryMarshal.Cast<byte, double>(Data.AsSpan(0, Count * 8)).ToArray() : throw new InvalidDataException(Descr);
 }
