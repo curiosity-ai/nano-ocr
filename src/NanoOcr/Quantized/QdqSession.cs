@@ -714,6 +714,18 @@ public sealed class QdqSession
                 return;
             }
 
+            if (fuse && !mul && a is not SConst && b is not SConst && (a is SLazy { Materialized: < 0 } || b is SLazy { Materialized: < 0 }))
+            {
+                // Add(DQ(x), DQ(y)) read straight from the bytes: tA[x] + tB[y] in one pass, the same
+                // float addition as materializing both and adding.
+                float[]? ta = a is SLazy { Materialized: < 0 } xa ? xa.Table : null;
+                float[]? tb = b is SLazy { Materialized: < 0 } xb ? xb.Table : null;
+                int ia = ta is not null ? ((SLazy)a).Slot : FloatSlot(a, n.Inputs[0]);
+                int ib = tb is not null ? ((SLazy)b).Slot : FloatSlot(b, n.Inputs[1]);
+                _syms[o] = new SRun(Emit(new FLutAddStep(ta, tb), o, ia, ib), false);
+                return;
+            }
+
             int sa = FloatSlot(a, n.Inputs[0]);
             if (b is SConst c)
             {
@@ -827,7 +839,30 @@ public sealed class QdqSession
                 throw new NotSupportedException($"{n}: only kernel = stride, unpadded, ungrouped, bias-free ConvTranspose is supported.");
             }
 
-            _syms[o] = new SRun(Emit(new FConvTransposeStep([.. w.T.Floats], w.T.Shape[0], w.T.Shape[1], (int)k[0]), o, FloatSlot(In(n, 0), n.Inputs[0])), false);
+            // ConvTranspose → Add(per-channel constant) [→ Relu | Sigmoid], as ONNX Runtime fuses it:
+            // the same additions and activations, applied while the output is written.
+            int cout = w.T.Shape[1];
+            float[]? bias = null;
+            FUnary? act = null;
+            string final = o;
+            if (fuse && OnlyConsumer(o) is { OpType: "Add" } add && In(add, add.Inputs[0] == o ? 1 : 0) is SConst bc && bc.T.Floats.Length == cout)
+            {
+                bias = [.. bc.T.Floats];
+                _done.Add(add);
+                final = add.Outputs[0];
+                if (OnlyConsumer(final) is { OpType: "Relu" or "Sigmoid" } u)
+                {
+                    act = u.OpType == "Relu" ? FUnary.Relu : FUnary.Sigmoid;
+                    _done.Add(u);
+                    final = u.Outputs[0];
+                }
+            }
+
+            _syms[final] = new SRun(Emit(new FConvTransposeStep([.. w.T.Floats], w.T.Shape[0], cout, (int)k[0], bias, act), final, FloatSlot(In(n, 0), n.Inputs[0])), false);
         }
+
+        /// <summary>The one node that consumes <paramref name="name"/>, if it is not a graph output.</summary>
+        private OnnxNode? OnlyConsumer(string name) =>
+            !_graphOutputs.Contains(name) && _consumers.TryGetValue(name, out var l) && l.Count == 1 ? l[0] : null;
     }
 }

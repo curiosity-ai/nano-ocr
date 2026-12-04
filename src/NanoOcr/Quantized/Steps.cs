@@ -245,10 +245,36 @@ internal sealed class QConvStep(PackedQConv w, ConvGeometry g, bool depthwise, f
                     {
                         int img = r / oh, oy = r - img * oh;
                         // im2col of one output row, (ky, kx, c) order, padded with the zero point.
+                        int span = g.Kw * c;
                         for (int ox = 0; ox < ow; ox++)
                         {
                             byte* d = col + (long)ox * kp;
                             int t = 0;
+                            int ix0 = ox * g.Sw - pl;
+                            if (ix0 >= 0 && ix0 + g.Kw <= wd)
+                            {
+                                // Inside horizontally: each kernel row is kw·c contiguous bytes.
+                                for (int ky = 0; ky < g.Kh; ky++, t += span)
+                                {
+                                    int iy = oy * g.Sh - pt + ky;
+                                    if ((uint)iy < (uint)h)
+                                    {
+                                        Buffer.MemoryCopy(src + ((long)(img * h + iy) * wd + ix0) * c, d + t, span, span);
+                                    }
+                                    else
+                                    {
+                                        new Span<byte>(d + t, span).Fill(zx);
+                                    }
+                                }
+
+                                for (; t < kp; t++)
+                                {
+                                    d[t] = 0;
+                                }
+
+                                continue;
+                            }
+
                             for (int ky = 0; ky < g.Kh; ky++)
                             {
                                 int iy = oy * g.Sh - pt + ky;
@@ -327,7 +353,44 @@ internal sealed class QConvStep(PackedQConv w, ConvGeometry g, bool depthwise, f
                         }
 
                         byte* orow = dst + (long)r * ow * c;
-                        for (int ox = 0; ox < ow; ox++)
+                        int ox4 = 0;
+                        if (Vector512.IsHardwareAccelerated && Avx512F.IsSupported && c % 16 == 0)
+                        {
+                            // Four outputs at once: each weight loaded once, four independent chains,
+                            // each in the same (ky, kx) order as the single-output loop below.
+                            long st = (long)g.Sw * c;
+                            Vector512<int> zpv = Vector512.Create(w.OutZero);
+                            for (; ox4 + 4 <= ow; ox4 += 4)
+                            {
+                                for (int ch = 0; ch < c; ch += 16)
+                                {
+                                    Vector512<float> s0 = Vector512<float>.Zero, s1 = s0, s2 = s0, s3 = s0;
+                                    for (int ky = 0; ky < kh; ky++)
+                                    {
+                                        float* row = rows + (long)ky * pw * c + (long)ox4 * st + ch;
+                                        float* wrow = wp + ky * kw * c + ch;
+                                        for (int kx = 0; kx < kw; kx++)
+                                        {
+                                            Vector512<float> wv = Vector512.Load(wrow + kx * c);
+                                            float* q = row + kx * c;
+                                            s0 = Vector512.FusedMultiplyAdd(Vector512.Load(q), wv, s0);
+                                            s1 = Vector512.FusedMultiplyAdd(Vector512.Load(q + st), wv, s1);
+                                            s2 = Vector512.FusedMultiplyAdd(Vector512.Load(q + 2 * st), wv, s2);
+                                            s3 = Vector512.FusedMultiplyAdd(Vector512.Load(q + 3 * st), wv, s3);
+                                        }
+                                    }
+
+                                    Vector512<float> bv = Vector512.Load(bias + ch), sv = Vector512.Load(scale + ch);
+                                    byte* od = orow + (long)ox4 * c + ch;
+                                    Requant.Store16(s0 + bv, sv, zpv, od);
+                                    Requant.Store16(s1 + bv, sv, zpv, od + c);
+                                    Requant.Store16(s2 + bv, sv, zpv, od + 2 * c);
+                                    Requant.Store16(s3 + bv, sv, zpv, od + 3 * c);
+                                }
+                            }
+                        }
+
+                        for (int ox = ox4; ox < ow; ox++)
                         {
                             int ch = 0;
                             if (Vector512.IsHardwareAccelerated && Avx512F.IsSupported)
@@ -705,7 +768,7 @@ internal sealed class FConvStep : Step
         QValue a = x[0];
         if (!a.ChannelsLast && !_depthwise && !(_g.Kh * _g.Kw == 1 && _g.Sh == 1 && _g.Sw == 1))
         {
-            return Im2ColNchw(a);
+            return _cout % 8 == 0 && Fma.IsSupported ? DirectNchw(a) : Im2ColNchw(a);
         }
 
         if (!a.ChannelsLast)
@@ -823,6 +886,107 @@ internal sealed class FConvStep : Step
         Gemm.Multiply(rows, _cout, k, col, k, _wT, _cout, o.F, _cout);
         ArrayPool<float>.Shared.Return(col);
         AddBias(o.F!, rows);
+        return o;
+    }
+
+    /// <summary>
+    /// A direct convolution of an NCHW input with few input channels (the recognizer's stem) into
+    /// channels-last output: per output, the chain the im2col GEMM computes — fused multiply-adds
+    /// from zero over (ky, kx, c) in order, taps outside the image skipped (they add a zero
+    /// product), then the bias — eight output channels a vector and eight pixels at once.
+    /// </summary>
+    private unsafe QValue DirectNchw(QValue a)
+    {
+        int n = a.N, h = a.H, w = a.W, c = a.C;
+        (int oh, int ow, int pt, int pl) = _g.Output(h, w);
+        QValue o = QValue.Floats(a.Shape.Length == 3 ? [n, _cout, ow] : [n, _cout, oh, ow], true);
+        int kh = _g.Kh, kw = _g.Kw, sh = _g.Sh, sw = _g.Sw, cout = _cout, k = c * kh * kw;
+        int oxLo = Math.Min(ow, (pl + sw - 1) / sw), oxHi = w - kw + pl < 0 ? oxLo : Math.Max(oxLo, Math.Min(ow, (w - kw + pl) / sw + 1));
+        float[] bias = _bias ?? new float[cout];
+        float[] src = a.F!, dst = o.F!, wt = _wT;
+        Parallelism.For(n * oh, (long)n * oh * ow * k * cout, (b, e) =>
+        {
+            long* bases = stackalloc long[k];
+            int* kxs = stackalloc int[k];
+            int* rows = stackalloc int[k];
+            fixed (float* ps = src, pd = dst, pw = wt, pb = bias)
+            {
+                for (int r = b; r < e; r++)
+                {
+                    int img = r / oh, oy = r - img * oh, nt = 0;
+                    for (int ky = 0; ky < kh; ky++)
+                    {
+                        int iy = oy * sh - pt + ky;
+                        if ((uint)iy >= (uint)h)
+                        {
+                            continue;
+                        }
+
+                        for (int kx = 0; kx < kw; kx++)
+                        {
+                            for (int ch = 0; ch < c; ch++)
+                            {
+                                bases[nt] = ((long)(img * c + ch) * h + iy) * w + kx - pl;
+                                kxs[nt] = kx;
+                                rows[nt++] = ((ky * kw) + kx) * c + ch;
+                            }
+                        }
+                    }
+
+                    float* orow = pd + (long)(img * oh + oy) * ow * cout;
+                    for (int cb = 0; cb < cout; cb += 8)
+                    {
+                        Vector256<float> bv = Vector256.Load(pb + cb);
+                        int ox = 0;
+                        for (; ox < ow; ox++)
+                        {
+                            if (ox >= oxLo && ox + 8 <= oxHi)
+                            {
+                                Vector256<float> s0 = default, s1 = default, s2 = default, s3 = default, s4 = default, s5 = default, s6 = default, s7 = default;
+                                long x0 = (long)ox * sw;
+                                for (int t = 0; t < nt; t++)
+                                {
+                                    Vector256<float> wv = Vector256.Load(pw + (rows[t] * cout) + cb);
+                                    float* p = ps + bases[t] + x0;
+                                    s0 = Fma.MultiplyAdd(Vector256.Create(p[0]), wv, s0);
+                                    s1 = Fma.MultiplyAdd(Vector256.Create(p[sw]), wv, s1);
+                                    s2 = Fma.MultiplyAdd(Vector256.Create(p[2 * sw]), wv, s2);
+                                    s3 = Fma.MultiplyAdd(Vector256.Create(p[3 * sw]), wv, s3);
+                                    s4 = Fma.MultiplyAdd(Vector256.Create(p[4 * sw]), wv, s4);
+                                    s5 = Fma.MultiplyAdd(Vector256.Create(p[5 * sw]), wv, s5);
+                                    s6 = Fma.MultiplyAdd(Vector256.Create(p[6 * sw]), wv, s6);
+                                    s7 = Fma.MultiplyAdd(Vector256.Create(p[7 * sw]), wv, s7);
+                                }
+
+                                float* od = orow + ((long)ox * cout) + cb;
+                                (s0 + bv).Store(od);
+                                (s1 + bv).Store(od + cout);
+                                (s2 + bv).Store(od + (2 * cout));
+                                (s3 + bv).Store(od + (3 * cout));
+                                (s4 + bv).Store(od + (4 * cout));
+                                (s5 + bv).Store(od + (5 * cout));
+                                (s6 + bv).Store(od + (6 * cout));
+                                (s7 + bv).Store(od + (7 * cout));
+                                ox += 7;
+                                continue;
+                            }
+
+                            Vector256<float> sum = default;
+                            for (int t = 0; t < nt; t++)
+                            {
+                                int ix = ox * sw - pl + kxs[t];
+                                if ((uint)ix < (uint)w)
+                                {
+                                    sum = Fma.MultiplyAdd(Vector256.Create(ps[bases[t] + ((long)ox * sw)]), Vector256.Load(pw + (rows[t] * cout) + cb), sum);
+                                }
+                            }
+
+                            (sum + bv).Store(orow + ((long)ox * cout) + cb);
+                        }
+                    }
+                }
+            }
+        });
         return o;
     }
 
@@ -1037,6 +1201,50 @@ internal sealed class FUnaryStep(FUnary op, float alpha, float beta) : Step
     }
 }
 
+/// <summary>
+/// <c>Add(DequantizeLinear(x), DequantizeLinear(y))</c> of two same-shaped tensors, each input either
+/// bytes read through its dequantization table or floats: <c>tA[x] + tB[y]</c>, one pass instead of
+/// two materializations and an add, the same float sum.
+/// </summary>
+internal sealed class FLutAddStep(float[]? ta, float[]? tb) : Step
+{
+    public override string Kind => "Add";
+
+    public override unsafe QValue Run(QValue[] x)
+    {
+        QValue a = x[0], b = x[1];
+        if (a.Length != b.Length || a.ChannelsLast != b.ChannelsLast)
+        {
+            throw new NotSupportedException($"Add {Name}: inputs of different shapes or layouts.");
+        }
+
+        QValue o = QValue.Floats(a.Shape, a.ChannelsLast);
+        Parallelism.For(a.Length, a.Length / 4, (s, e) =>
+        {
+            fixed (float* pta = ta, ptb = tb, fa = a.F, fb = b.F, d = o.F)
+            fixed (byte* ua = a.U8, ub = b.U8)
+            {
+                int i = s;
+                if (Avx2.IsSupported)
+                {
+                    for (; i <= e - 8; i += 8)
+                    {
+                        Vector256<float> va = pta != null ? Avx2.GatherVector256(pta, Avx2.ConvertToVector256Int32(ua + i), 4) : Avx.LoadVector256(fa + i);
+                        Vector256<float> vb = ptb != null ? Avx2.GatherVector256(ptb, Avx2.ConvertToVector256Int32(ub + i), 4) : Avx.LoadVector256(fb + i);
+                        Avx.Store(d + i, va + vb);
+                    }
+                }
+
+                for (; i < e; i++)
+                {
+                    d[i] = (pta != null ? pta[ua[i]] : fa[i]) + (ptb != null ? ptb[ub[i]] : fb[i]);
+                }
+            }
+        });
+        return o;
+    }
+}
+
 /// <summary>Float Add / Mul with the broadcasts these graphs use.</summary>
 internal sealed class FBinaryStep(bool mul, float[]? constant) : Step
 {
@@ -1234,8 +1442,13 @@ internal sealed class FConvTransposeStep : Step
     private readonly float[] _w; // [Cin][kh·kw·Cout] as (ky, kx, co)
     private readonly int _cin, _cout, _k;
 
-    public FConvTransposeStep(float[] w, int cin, int cout, int k)
+    private readonly float[]? _bias;
+    private readonly FUnary? _act;
+
+    public FConvTransposeStep(float[] w, int cin, int cout, int k, float[]? bias = null, FUnary? act = null)
     {
+        _bias = bias;
+        _act = act;
         _cin = cin;
         _cout = cout;
         _k = k;
@@ -1260,24 +1473,152 @@ internal sealed class FConvTransposeStep : Step
         int n = a.N, h = a.H, w = a.W;
         int oh = h * _k, ow = w * _k, cols = _k * _k * _cout;
         QValue o = QValue.Floats([n, _cout, oh, ow], true);
-        int rows = n * h * w;
+        int rows = n * h * w, k = _k, cout = _cout, span = k * cout;
+        float[] d = o.F!;
+        if (cols == 4 && Fma.IsSupported && Avx.IsSupported)
+        {
+            Direct4(a.F!, d, n, h, w);
+            return o;
+        }
+
         float[] tmp = ArrayPool<float>.Shared.Rent(rows * cols);
         Gemm.Multiply(rows, cols, _cin, a.F, _cin, _w, cols, tmp, cols);
-        float[] d = o.F!;
-        for (int r = 0; r < rows; r++)
+        // Input pixel (y, x)'s kernel row ky is k·cout contiguous floats of output row y·k + ky.
+        Parallelism.For(n * h, (long)rows * cols, (b, e) =>
         {
-            int img = r / (h * w), rem = r - img * h * w, y = rem / w, xx = rem - y * w;
-            for (int ky = 0; ky < _k; ky++)
+            for (int iy = b; iy < e; iy++)
             {
-                for (int kx = 0; kx < _k; kx++)
+                int img = iy / h, y = iy - img * h;
+                for (int xx = 0; xx < w; xx++)
                 {
-                    Array.Copy(tmp, r * cols + (ky * _k + kx) * _cout, d, ((img * oh + y * _k + ky) * ow + xx * _k + kx) * _cout, _cout);
+                    int r = iy * w + xx;
+                    for (int ky = 0; ky < k; ky++)
+                    {
+                        Span<float> od = d.AsSpan(((img * oh + y * k + ky) * ow + xx * k) * cout, span);
+                        tmp.AsSpan(r * cols + ky * span, span).CopyTo(od);
+                        Epilogue(od);
+                    }
                 }
+            }
+        });
+        ArrayPool<float>.Shared.Return(tmp);
+        return o;
+    }
+
+    /// <summary>The fused bias and activation over a run of whole output pixels.</summary>
+    private void Epilogue(Span<float> v)
+    {
+        if (_bias is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < v.Length; i += _cout)
+        {
+            Span<float> px = v.Slice(i, _cout);
+            TensorPrimitives.Add(px, _bias, px);
+        }
+
+        if (_act == FUnary.Relu)
+        {
+            TensorPrimitives.Max(v, 0f, v);
+        }
+        else if (_act is FUnary a)
+        {
+            for (int i = 0; i < v.Length; i++)
+            {
+                v[i] = FloatOps.Apply(a, v[i], 0, 0);
+            }
+        }
+    }
+
+    /// <summary>Writes one input pixel's four sums (k·k·cout = 4) to their output pixels, bias and activation applied.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private unsafe void Put(float* pd, int oh, int ow, int img, int y, int xx, Vector128<float> s, Vector128<float> bias)
+    {
+        int k = _k, cout = _cout;
+        if (_bias is not null)
+        {
+            s += bias;
+            if (_act == FUnary.Relu)
+            {
+                s = Vector128.Max(s, Vector128<float>.Zero);
+            }
+            else if (_act is FUnary a)
+            {
+                s = Vector128.Create(FloatOps.Apply(a, s[0], 0, 0), FloatOps.Apply(a, s[1], 0, 0), FloatOps.Apply(a, s[2], 0, 0), FloatOps.Apply(a, s[3], 0, 0));
             }
         }
 
-        ArrayPool<float>.Shared.Return(tmp);
-        return o;
+        for (int t = 0; t < 4; t++)
+        {
+            int ky = t / (k * cout), rest = t - ky * k * cout;
+            pd[((long)(img * oh + y * k + ky) * ow + xx * k) * cout + rest] = s.GetElement(t);
+        }
+    }
+
+    /// <summary>
+    /// Four output columns (k·k·cout = 4, the probability head's 2×2 to one channel): per input
+    /// pixel the product's four sums as one 128-bit chain from zero over the input channels in
+    /// order — the GEMM's chain — written straight to their output pixels.
+    /// </summary>
+    private unsafe void Direct4(float[] src, float[] dst, int n, int h, int w)
+    {
+        int cin = _cin, k = _k, cout = _cout, oh = h * k, ow = w * k;
+        float[] wt = _w;
+        Vector128<float> bv = Vector128<float>.Zero;
+        if (_bias is not null)
+        {
+            Span<float> b4 = stackalloc float[4];
+            for (int t = 0; t < 4; t++)
+            {
+                b4[t] = _bias[t % cout];
+            }
+
+            bv = Vector128.Create<float>(b4);
+        }
+
+        Parallelism.For(n * h, (long)n * h * w * cin * 4, (b, e) =>
+        {
+            fixed (float* ps = src, pd = dst, pw = wt)
+            {
+                for (int iy = b; iy < e; iy++)
+                {
+                    int img = iy / h, y = iy - img * h;
+                    int xx = 0;
+                    for (; xx + 4 <= w; xx += 4)
+                    {
+                        float* a = ps + ((long)iy * w + xx) * cin;
+                        Vector128<float> s0 = Vector128<float>.Zero, s1 = s0, s2 = s0, s3 = s0;
+                        for (int ci = 0; ci < cin; ci++)
+                        {
+                            Vector128<float> wv = Vector128.Load(pw + ci * 4);
+                            s0 = Fma.MultiplyAdd(Vector128.Create(a[ci]), wv, s0);
+                            s1 = Fma.MultiplyAdd(Vector128.Create(a[cin + ci]), wv, s1);
+                            s2 = Fma.MultiplyAdd(Vector128.Create(a[(2 * cin) + ci]), wv, s2);
+                            s3 = Fma.MultiplyAdd(Vector128.Create(a[(3 * cin) + ci]), wv, s3);
+                        }
+
+                        Put(pd, oh, ow, img, y, xx, s0, bv);
+                        Put(pd, oh, ow, img, y, xx + 1, s1, bv);
+                        Put(pd, oh, ow, img, y, xx + 2, s2, bv);
+                        Put(pd, oh, ow, img, y, xx + 3, s3, bv);
+                    }
+
+                    for (; xx < w; xx++)
+                    {
+                        float* a = ps + ((long)iy * w + xx) * cin;
+                        Vector128<float> s = Vector128<float>.Zero;
+                        for (int ci = 0; ci < cin; ci++)
+                        {
+                            s = Fma.MultiplyAdd(Vector128.Create(a[ci]), Vector128.Load(pw + ci * 4), s);
+                        }
+
+                        Put(pd, oh, ow, img, y, xx, s, bv);
+                    }
+                }
+            }
+        });
     }
 }
 

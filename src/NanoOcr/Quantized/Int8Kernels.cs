@@ -126,6 +126,9 @@ internal sealed class PackedQConv
 /// </summary>
 internal static unsafe class Int8Kernels
 {
+    /// <summary>Whether the 512-bit kernels are used where available (false: the 256-bit ones, for A/B runs).</summary>
+    public static bool Gemm512Enabled { get; set; } = true;
+
     /// <summary>Whether the 256-bit VNNI dot products (vpdpbusd) are available.</summary>
     public static bool Vnni => AvxVnni.IsSupported && Avx512F.VL.IsSupported;
 
@@ -136,6 +139,12 @@ internal static unsafe class Int8Kernels
     /// </summary>
     public static void Gemm(PackedQConv w, byte* a, int lda, int rows, byte* dst, int ldc, int cOffset = 0)
     {
+        if (Vnni512 && Gemm512Enabled)
+        {
+            Gemm512(w, a, lda, rows, dst + cOffset, ldc);
+            return;
+        }
+
         if (Vnni)
         {
             int r = 0;
@@ -174,6 +183,172 @@ internal static unsafe class Int8Kernels
 
                     dst[(long)r * ldc + cOffset + c] = Requant.One(acc + w.Bias[c], w.Scale[c], w.OutZero);
                 }
+            }
+        }
+    }
+
+    /// <summary>Whether the 512-bit VNNI dot products are available (one 16-channel block a vector).</summary>
+    public static bool Vnni512 => AvxVnni.V512.IsSupported && Avx512F.IsSupported;
+
+    /// <summary>
+    /// <see cref="Gemm"/> on 512-bit VNNI: eight rows × 32 channels a tile (sixteen accumulators),
+    /// eight rows × 16 for an odd block, one row × 16 for the last rows. Integer sums are exact, so
+    /// the bytes equal the 256-bit kernels'.
+    /// </summary>
+    private static void Gemm512(PackedQConv w, byte* a, int lda, int rows, byte* dst, int ldc)
+    {
+        int r = 0;
+        for (; r + 8 <= rows; r += 8)
+        {
+            int cb = 0;
+            for (; cb + 32 <= w.CoutPadded; cb += 32)
+            {
+                Kernel8x32(w, cb, a + (long)r * lda, lda, dst + (long)r * ldc, ldc);
+            }
+
+            if (cb < w.CoutPadded)
+            {
+                Kernel8x16(w, cb, a + (long)r * lda, lda, dst + (long)r * ldc, ldc);
+            }
+        }
+
+        for (; r < rows; r++)
+        {
+            for (int cb = 0; cb < w.CoutPadded; cb += 16)
+            {
+                Kernel1x16(w, cb, a + (long)r * lda, dst + (long)r * ldc);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Kernel8x32(PackedQConv w, int cb, byte* a, int lda, byte* dst, int ldc)
+    {
+        Vector512<int> c00 = default, c01 = default, c10 = default, c11 = default, c20 = default, c21 = default, c30 = default, c31 = default, c40 = default, c41 = default, c50 = default, c51 = default, c60 = default, c61 = default, c70 = default, c71 = default;
+        int k4 = w.KPadded >> 2;
+        fixed (sbyte* pw0 = w.Vnni)
+        {
+            sbyte* p0 = pw0 + (long)cb * w.KPadded, p1 = p0 + 16L * w.KPadded;
+            byte* a0 = a, a1 = a + 1 * lda, a2 = a + 2 * lda, a3 = a + 3 * lda, a4 = a + 4 * lda, a5 = a + 5 * lda, a6 = a + 6 * lda, a7 = a + 7 * lda;
+            for (int k = 0; k < k4; k++)
+            {
+                int o = k << 2;
+                Vector512<sbyte> w0 = Vector512.Load(p0 + (o << 4)), w1 = Vector512.Load(p1 + (o << 4));
+                Vector512<byte> x;
+                x = Vector512.Create(Unsafe.ReadUnaligned<int>(a0 + o)).AsByte();
+                c00 = AvxVnni.V512.MultiplyWideningAndAdd(c00, x, w0);
+                c01 = AvxVnni.V512.MultiplyWideningAndAdd(c01, x, w1);
+                x = Vector512.Create(Unsafe.ReadUnaligned<int>(a1 + o)).AsByte();
+                c10 = AvxVnni.V512.MultiplyWideningAndAdd(c10, x, w0);
+                c11 = AvxVnni.V512.MultiplyWideningAndAdd(c11, x, w1);
+                x = Vector512.Create(Unsafe.ReadUnaligned<int>(a2 + o)).AsByte();
+                c20 = AvxVnni.V512.MultiplyWideningAndAdd(c20, x, w0);
+                c21 = AvxVnni.V512.MultiplyWideningAndAdd(c21, x, w1);
+                x = Vector512.Create(Unsafe.ReadUnaligned<int>(a3 + o)).AsByte();
+                c30 = AvxVnni.V512.MultiplyWideningAndAdd(c30, x, w0);
+                c31 = AvxVnni.V512.MultiplyWideningAndAdd(c31, x, w1);
+                x = Vector512.Create(Unsafe.ReadUnaligned<int>(a4 + o)).AsByte();
+                c40 = AvxVnni.V512.MultiplyWideningAndAdd(c40, x, w0);
+                c41 = AvxVnni.V512.MultiplyWideningAndAdd(c41, x, w1);
+                x = Vector512.Create(Unsafe.ReadUnaligned<int>(a5 + o)).AsByte();
+                c50 = AvxVnni.V512.MultiplyWideningAndAdd(c50, x, w0);
+                c51 = AvxVnni.V512.MultiplyWideningAndAdd(c51, x, w1);
+                x = Vector512.Create(Unsafe.ReadUnaligned<int>(a6 + o)).AsByte();
+                c60 = AvxVnni.V512.MultiplyWideningAndAdd(c60, x, w0);
+                c61 = AvxVnni.V512.MultiplyWideningAndAdd(c61, x, w1);
+                x = Vector512.Create(Unsafe.ReadUnaligned<int>(a7 + o)).AsByte();
+                c70 = AvxVnni.V512.MultiplyWideningAndAdd(c70, x, w0);
+                c71 = AvxVnni.V512.MultiplyWideningAndAdd(c71, x, w1);
+            }
+        }
+
+        Epilogue16(w, cb, c00, dst + 0 * ldc);
+        Epilogue16(w, cb + 16, c01, dst + 0 * ldc);
+        Epilogue16(w, cb, c10, dst + 1 * ldc);
+        Epilogue16(w, cb + 16, c11, dst + 1 * ldc);
+        Epilogue16(w, cb, c20, dst + 2 * ldc);
+        Epilogue16(w, cb + 16, c21, dst + 2 * ldc);
+        Epilogue16(w, cb, c30, dst + 3 * ldc);
+        Epilogue16(w, cb + 16, c31, dst + 3 * ldc);
+        Epilogue16(w, cb, c40, dst + 4 * ldc);
+        Epilogue16(w, cb + 16, c41, dst + 4 * ldc);
+        Epilogue16(w, cb, c50, dst + 5 * ldc);
+        Epilogue16(w, cb + 16, c51, dst + 5 * ldc);
+        Epilogue16(w, cb, c60, dst + 6 * ldc);
+        Epilogue16(w, cb + 16, c61, dst + 6 * ldc);
+        Epilogue16(w, cb, c70, dst + 7 * ldc);
+        Epilogue16(w, cb + 16, c71, dst + 7 * ldc);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Kernel8x16(PackedQConv w, int cb, byte* a, int lda, byte* dst, int ldc)
+    {
+        Vector512<int> c0 = default, c1 = default, c2 = default, c3 = default, c4 = default, c5 = default, c6 = default, c7 = default;
+        int k4 = w.KPadded >> 2;
+        fixed (sbyte* pw0 = w.Vnni)
+        {
+            sbyte* p0 = pw0 + (long)cb * w.KPadded;
+            byte* a0 = a, a1 = a + 1 * lda, a2 = a + 2 * lda, a3 = a + 3 * lda, a4 = a + 4 * lda, a5 = a + 5 * lda, a6 = a + 6 * lda, a7 = a + 7 * lda;
+            for (int k = 0; k < k4; k++)
+            {
+                int o = k << 2;
+                Vector512<sbyte> w0 = Vector512.Load(p0 + (o << 4));
+                c0 = AvxVnni.V512.MultiplyWideningAndAdd(c0, Vector512.Create(Unsafe.ReadUnaligned<int>(a0 + o)).AsByte(), w0);
+                c1 = AvxVnni.V512.MultiplyWideningAndAdd(c1, Vector512.Create(Unsafe.ReadUnaligned<int>(a1 + o)).AsByte(), w0);
+                c2 = AvxVnni.V512.MultiplyWideningAndAdd(c2, Vector512.Create(Unsafe.ReadUnaligned<int>(a2 + o)).AsByte(), w0);
+                c3 = AvxVnni.V512.MultiplyWideningAndAdd(c3, Vector512.Create(Unsafe.ReadUnaligned<int>(a3 + o)).AsByte(), w0);
+                c4 = AvxVnni.V512.MultiplyWideningAndAdd(c4, Vector512.Create(Unsafe.ReadUnaligned<int>(a4 + o)).AsByte(), w0);
+                c5 = AvxVnni.V512.MultiplyWideningAndAdd(c5, Vector512.Create(Unsafe.ReadUnaligned<int>(a5 + o)).AsByte(), w0);
+                c6 = AvxVnni.V512.MultiplyWideningAndAdd(c6, Vector512.Create(Unsafe.ReadUnaligned<int>(a6 + o)).AsByte(), w0);
+                c7 = AvxVnni.V512.MultiplyWideningAndAdd(c7, Vector512.Create(Unsafe.ReadUnaligned<int>(a7 + o)).AsByte(), w0);
+            }
+        }
+
+        Epilogue16(w, cb, c0, dst + 0 * ldc);
+        Epilogue16(w, cb, c1, dst + 1 * ldc);
+        Epilogue16(w, cb, c2, dst + 2 * ldc);
+        Epilogue16(w, cb, c3, dst + 3 * ldc);
+        Epilogue16(w, cb, c4, dst + 4 * ldc);
+        Epilogue16(w, cb, c5, dst + 5 * ldc);
+        Epilogue16(w, cb, c6, dst + 6 * ldc);
+        Epilogue16(w, cb, c7, dst + 7 * ldc);
+    }
+
+    private static void Kernel1x16(PackedQConv w, int cb, byte* a, byte* dst)
+    {
+        Vector512<int> c0 = default;
+        int k4 = w.KPadded >> 2;
+        fixed (sbyte* pw0 = w.Vnni)
+        {
+            sbyte* p0 = pw0 + (long)cb * w.KPadded;
+            for (int k = 0; k < k4; k++)
+            {
+                c0 = AvxVnni.V512.MultiplyWideningAndAdd(c0, Vector512.Create(Unsafe.ReadUnaligned<int>(a + (k << 2))).AsByte(), Vector512.Load(p0 + (k << 6)));
+            }
+        }
+
+        Epilogue16(w, cb, c0, dst);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Epilogue16(PackedQConv w, int cb, Vector512<int> acc, byte* dst)
+    {
+        fixed (int* bias = w.Bias)
+        fixed (float* scale = w.Scale)
+        {
+            Vector512<float> v = Vector512.ConvertToSingle(acc + Vector512.Load(bias + cb));
+            int valid = w.Cout - cb;
+            if (valid >= 16)
+            {
+                Requant.Store16(v, Vector512.Load(scale + cb), Vector512.Create(w.OutZero), dst + cb);
+                return;
+            }
+
+            byte* tmp = stackalloc byte[16];
+            Requant.Store16(v, Vector512.Load(scale + cb), Vector512.Create(w.OutZero), tmp);
+            for (int i = 0; i < valid; i++)
+            {
+                dst[cb + i] = tmp[i];
             }
         }
     }
