@@ -8,7 +8,7 @@ The C# packages (`NanoOCR`, `NanoOCR.Cli`) are published to NuGet by Azure DevOp
 [`.devops/azure-pipelines.yml`](.devops/azure-pipelines.yml), on every push to `main` — the same
 setup as `curiosity-ai/sentence-transformers-sharp`: one CalVer version (`yy.M.<buildId>`) stamped
 on every package of a run via `/p:Version`, the repository README as the package README (so its
-links are absolute GitHub URLs). The tool is a .NET 10 RID-specific tool (`RuntimeIdentifiers` in
+links are absolute GitHub URLs). The tool is a .NET 11 RID-specific tool (`RuntimeIdentifiers` in
 `NanoOcr.Cli.csproj`): `dotnet pack` writes a pointer package and one framework-dependent
 `NanoOCR.Cli.<rid>` package per runtime, and the pipeline pushes the pointer last.
 
@@ -47,7 +47,7 @@ helpers (`encode_targets`, vocabulary builders, label canonicalization).
 
 ## Engineering conventions
 
-- **.NET 10, C# preview.** `System.Numerics.Tensors` (`TensorPrimitives`), `Vector<T>`, x86
+- **.NET 11, C# preview.** `System.Numerics.Tensors` (`TensorPrimitives`), `Vector<T>`, x86
   intrinsics where they pay (AVX2 gathers in the deskew warp), `ArrayPool<T>.Shared` for every
   tensor buffer. Native-AOT compatible: no reflection, JSON through a source-generated context.
 - **Reproduce numpy's float32 semantics exactly** where they decide an output. `Py.cs` holds the

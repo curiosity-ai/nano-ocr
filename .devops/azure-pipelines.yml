@@ -7,7 +7,7 @@
 #   NanoOCR.Cli         src/NanoOcr.Cli   the nano-ocr .NET tool: a small pointer package ...
 #   NanoOCR.Cli.<rid>                     ... and one package per runtime (RuntimeIdentifiers in the
 #                                         csproj), each with only that platform's PDFium and SkiaSharp.
-#                                         `dotnet tool install` picks the right one (.NET 10 SDK).
+#                                         `dotnet tool install` picks the right one (.NET 11 SDK).
 #
 # The tool is packed with `dotnet pack`: a RID-specific tool can't be packed by GeneratePackageOnBuild.
 # The RID packages are pushed before the pointer package, so an install never finds the pointer
