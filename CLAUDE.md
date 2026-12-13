@@ -116,7 +116,7 @@ dotnet test tests/NanoOcr.Tests            # or: dotnet run -c Release --project
 
 ## Performance record
 
-Method: [`measuring-performance`](https://github.com/theolivenbaum/PaddleOCR/tree/main/.claude/skills/measuring-performance)
+Method: [`measuring-performance`](https://github.com/curiosity-ai/PaddleOCR/tree/main/.claude/skills/measuring-performance)
 (the sibling port's skill) — warm runs, best of N with the spread, interleaved A/B, an untouched
 stage as control, outputs pinned by the parity tests.
 
