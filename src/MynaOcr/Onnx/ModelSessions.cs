@@ -116,7 +116,7 @@ public class ModelProvider
     private sealed class TaskSession(IModelSession inner, string name, string input, long task) : IModelSession
     {
         public string Name => name;
-        public IReadOnlyList<string> InputNames { get; } = [.. inner.InputNames.Where(n => n != input)];
+        public IReadOnlyList<string> InputNames => [.. inner.InputNames.Where(n => n != input)];
         public IReadOnlyList<string> OutputNames => inner.OutputNames;
 
         public Tensor[] Run(IReadOnlyList<string>? outputs, IReadOnlyDictionary<string, Tensor> feeds)
