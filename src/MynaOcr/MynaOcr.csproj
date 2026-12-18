@@ -19,8 +19,8 @@
     <PackageReference Include="System.Numerics.Tensors" Version="10.0.0" />
     <PackageReference Include="SkiaSharp" Version="3.119.0" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.0" />
-    <PackageReference Include="bblanchon.PDFium.Linux" Version="157.0.8100" />
-    <PackageReference Include="bblanchon.PDFium.Win32" Version="157.0.8100" />
-    <PackageReference Include="bblanchon.PDFium.macOS" Version="157.0.8100" />
+    <PackageReference Include="bblanchon.PDFium.Linux" Version="126.0.6462" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="126.0.6462" />
+    <PackageReference Include="bblanchon.PDFium.macOS" Version="126.0.6462" />
   </ItemGroup>
 </Project>
