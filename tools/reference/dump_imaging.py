@@ -175,6 +175,12 @@ def main():
         for ang in (-2.35, 1.75):
             M = cv2.getRotationMatrix2D((W / 2, H / 2), ang, 1.0)
             save(f"warp_{os.path.splitext(f)[0]}_{ang}", M=M, dst=cv2.warpAffine(g, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE))
+    # getRotationMatrix2D over every angle _deskew can choose, at odd and even page centres
+    grid = np.arange(-5.0, 5.01, 0.25)
+    angs = sorted(set(grid.tolist()) | {float(f) for b in grid for f in np.arange(b - 0.25, b + 0.251, 0.05)} | {-2.35, 1.75, 33.3})
+    cs = [(850.0, 1100.0), (620.5, 877.0), (1.5, 0.5)]
+    save("rotmat", angles=np.array(angs), centres=np.array(cs),
+         M=np.array([[cv2.getRotationMatrix2D(c, a_, 1.0) for c in cs] for a_ in angs]))
     print("imaging fixtures:", len(os.listdir(out)))
 
 

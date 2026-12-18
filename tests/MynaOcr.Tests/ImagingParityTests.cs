@@ -234,6 +234,31 @@ public class ImagingParityTests
     }
 
     [Fact]
+    public void RotationMatrix()
+    {
+        var errors = new List<string>();
+        int n = 0;
+        foreach (var (name, a) in Cases("rotmat"))
+        {
+            double[] angs = a["angles"].Doubles, cs = a["centres"].Doubles, m = a["M"].Doubles;
+            int nc = cs.Length / 2;
+            for (int i = 0; i < angs.Length; i++)
+            {
+                for (int j = 0; j < nc; j++)
+                {
+                    double[] got = Cv.GetRotationMatrix2D(cs[j * 2], cs[(j * 2) + 1], angs[i], 1.0);
+                    for (int k = 0; k < 6; k++)
+                        if (got[k] != m[(((i * nc) + j) * 6) + k]) { errors.Add($"angle {angs[i]:R} centre {j}: M[{k}] {got[k]:R} vs {m[(((i * nc) + j) * 6) + k]:R}"); break; }
+                }
+            }
+
+            n++;
+        }
+
+        Report(errors, n);
+    }
+
+    [Fact]
     public void ColorConversion()
     {
         var errors = new List<string>();

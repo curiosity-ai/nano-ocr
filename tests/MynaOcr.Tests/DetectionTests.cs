@@ -14,12 +14,21 @@ namespace MynaOcr.Tests;
 /// </summary>
 public class DetectionTests
 {
-    public static TheoryData<string> Documents()
+    /// <summary>The corpus documents (fixtures/detection) and the synthetic pages (fixtures/detection_synth).</summary>
+    public static TheoryData<string, string> Documents()
     {
-        string? dir = TestData.Fixtures is { } f ? Path.Combine(f, "detection") : null;
-        return dir is not null && Directory.Exists(dir)
-            ? new(Directory.GetDirectories(dir).Select(Path.GetFileName).Order()!)
-            : new("page_two_column");
+        var data = new TheoryData<string, string>();
+        foreach (string set in new[] { "detection", "detection_synth" })
+        {
+            string? dir = TestData.Fixtures is { } f ? Path.Combine(f, set) : null;
+            if (dir is not null && Directory.Exists(dir))
+            {
+                foreach (string d in Directory.GetDirectories(dir).Select(Path.GetFileName).Order()!) data.Add(set, d);
+            }
+        }
+
+        if (data.Count == 0) data.Add("detection", "page_two_column");
+        return data;
     }
 
     /// <summary>One document's recorded calls.</summary>
@@ -27,16 +36,23 @@ public class DetectionTests
     {
         private readonly Dictionary<string, GrayImage> _grays = [];
 
-        public Doc(string name)
+        public Doc(string set, string name)
         {
             Name = name;
-            Dir = TestData.RequireFixture(Path.Combine("detection", name));
+            Set = set;
+            Dir = TestData.RequireFixture(Path.Combine(set, name));
             using var j = JsonDocument.Parse(File.ReadAllText(Path.Combine(Dir, "index.json")));
             Calls = [.. j.RootElement.EnumerateArray().Select(e => e.Clone())];
         }
 
         public string Name { get; }
+        public string Set { get; }
         public string Dir { get; }
+
+        /// <summary>The recorded runs of a model, from run <paramref name="first"/> on: the corpus trace, or the synthetic case's own.</summary>
+        public TraceSession Session(string model, int first) => Set == "detection"
+            ? new TraceSession(TestData.RequireFixture(Path.Combine("trace", Name)), "index.json", model, first)
+            : new TraceSession(Dir, "runs.json", model, first);
         public List<JsonElement> Calls { get; }
 
         public IEnumerable<(JsonElement Meta, Dictionary<string, NpyArray> A)> Of(string func) =>
@@ -66,10 +82,10 @@ public class DetectionTests
         private readonly List<string> _files;
         private int _next;
 
-        public TraceSession(string doc, string model, int first)
+        public TraceSession(string dir, string index, string model, int first)
         {
-            _dir = TestData.RequireFixture(Path.Combine("trace", doc));
-            using var j = JsonDocument.Parse(File.ReadAllText(Path.Combine(_dir, "index.json")));
+            _dir = dir;
+            using var j = JsonDocument.Parse(File.ReadAllText(Path.Combine(_dir, index)));
             _files = [.. j.RootElement.EnumerateArray().Where(e => e.GetProperty("model").GetString() == model).Select(e => e.GetProperty("file").GetString()!)];
             _next = first;
             Name = model;
@@ -162,9 +178,9 @@ public class DetectionTests
 
     [Theory]
     [MemberData(nameof(Documents))]
-    public void DetectorLines(string doc)
+    public void DetectorLines(string set, string doc)
     {
-        var d = new Doc(doc);
+        var d = new Doc(set, doc);
         var errors = new List<string>();
         int n = 0;
         foreach (string func in new[] { "detector", "region" })
@@ -172,7 +188,7 @@ public class DetectionTests
             foreach (var (m, a) in d.Of(func))
             {
                 n++;
-                var sess = new TraceSession(doc, "det.onnx", m.GetProperty("det_run").GetInt32());
+                var sess = d.Session("det.onnx", m.GetProperty("det_run").GetInt32());
                 var det = new Detector(sess);
                 GrayImage g = d.Gray(m.GetProperty("gray").GetString()!);
                 List<Line> got = func == "detector" ? det.Run(g)
@@ -189,9 +205,9 @@ public class DetectionTests
 
     [Theory]
     [MemberData(nameof(Documents))]
-    public void ColumnSplits(string doc)
+    public void ColumnSplits(string set, string doc)
     {
-        var d = new Doc(doc);
+        var d = new Doc(set, doc);
         var errors = new List<string>();
         int n = 0;
         foreach (string func in new[] { "split_gutters", "split_aligned", "split_channels" })
@@ -216,16 +232,16 @@ public class DetectionTests
 
     [Theory]
     [MemberData(nameof(Documents))]
-    public void RefinedGeometry(string doc)
+    public void RefinedGeometry(string set, string doc)
     {
-        var d = new Doc(doc);
+        var d = new Doc(set, doc);
         var errors = new List<string>();
         int n = 0;
         foreach (var (m, a) in d.Of("refine"))
         {
             n++;
             string tag = $"refine #{m.GetProperty("seq").GetInt32()}";
-            var sess = new TraceSession(doc, "refine.onnx", m.GetProperty("ref_run").GetInt32());
+            var sess = d.Session("refine.onnx", m.GetProperty("ref_run").GetInt32());
             GrayImage g = d.Gray(m.GetProperty("gray").GetString()!);
             float[] c = a["in_centre"].Floats;
             long[] np = a["in_npts"].Longs;
@@ -257,9 +273,9 @@ public class DetectionTests
 
     [Theory]
     [MemberData(nameof(Documents))]
-    public void LineCrops(string doc)
+    public void LineCrops(string set, string doc)
     {
-        var d = new Doc(doc);
+        var d = new Doc(set, doc);
         var errors = new List<string>();
         int n = 0;
         foreach (string func in new[] { "crop_geo", "crop_geo_hi" })
@@ -325,9 +341,9 @@ public class DetectionTests
 
     [Theory]
     [MemberData(nameof(Documents))]
-    public void RulesDeskewMathPieces(string doc)
+    public void RulesDeskewMathPieces(string set, string doc)
     {
-        var d = new Doc(doc);
+        var d = new Doc(set, doc);
         var errors = new List<string>();
         int n = 0;
         foreach (var (m, a) in d.Of("find_rules"))
@@ -363,5 +379,54 @@ public class DetectionTests
         }
 
         Report(doc, errors, n);
+    }
+}
+
+/// <summary>The numpy behaviours Detection/NpDet.cs reproduces, against numpy itself (dump_detection_synth.py).</summary>
+public class DetectionNumpyTests
+{
+    private static Dictionary<string, NpyArray> Load() => NpzRaw.Load(TestData.RequireFixture(Path.Combine("detection_numpy", "numpy.npz")));
+
+    [Fact]
+    public void ExpFloat32()
+    {
+        var a = Load();
+        float[] x = a["exp_x"].Floats, y = a["exp_y"].Floats;
+        int bad = 0, at = -1;
+        for (int i = 0; i < x.Length; i++)
+        {
+            float g = NpDet.ExpF(x[i]);
+            if (BitConverter.SingleToInt32Bits(g) != BitConverter.SingleToInt32Bits(y[i]) && bad++ == 0) at = i;
+        }
+
+        Assert.True(bad == 0, $"{bad}/{x.Length} differ, first exp({(at >= 0 ? x[at] : 0):R}) = {(at >= 0 ? NpDet.ExpF(x[at]) : 0):R} vs {(at >= 0 ? y[at] : 0):R}");
+    }
+
+    [Fact]
+    public void InterpArangeChoice()
+    {
+        var a = Load();
+        double[] xp = a["interp_xp"].Doubles, fp = a["interp_fp"].Doubles, q = a["interp_q"].Doubles;
+        Assert.Equal(a["interp_y"].Doubles, NpDet.Interp(q, xp, fp));
+        double[] one = a["interp_one"].Doubles;
+        for (int i = 0, k = 0; i < q.Length; i += 7, k++)
+        {
+            int g = 0;
+            Assert.Equal(one[k], NpDet.Interp(q[i], xp, fp, ref g, []));
+        }
+
+        for (int k = 0; a.ContainsKey($"arange{k}"); k++)
+        {
+            double[] args = a[$"arange{k}_args"].Doubles;
+            Assert.Equal(a[$"arange{k}"].Doubles, NpDet.Arange(args[0], args[1], args[2]));
+        }
+
+        foreach (string key in a.Keys.Where(k => k.StartsWith("choice", StringComparison.Ordinal)))
+        {
+            long n = long.Parse(key[6..]);
+            long[] got = NpDet.ChoiceSeed0(n, 100_000);
+            Array.Sort(got);
+            Assert.Equal(a[key].Longs, got);
+        }
     }
 }
