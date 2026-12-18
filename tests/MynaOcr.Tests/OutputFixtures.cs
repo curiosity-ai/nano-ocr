@@ -59,19 +59,19 @@ internal static class OutputFixtures
             {
                 Text = s.GetProperty("text").GetString()!,
                 Box = Box(s.GetProperty("box")),
-                Size = (float)s.GetProperty("size").GetDouble(),
+                Size = s.GetProperty("size").GetDouble(),
                 Bold = (float)s.GetProperty("bold").GetDouble(),
                 Quarter = s.GetProperty("quarter").GetInt32(),
                 Words = Words(s.GetProperty("words")),
                 Source = s.GetProperty("source").GetString()!,
-                Conf = (float)s.GetProperty("conf").GetDouble(),
+                Conf = s.GetProperty("conf").GetDouble(),
                 Line = s.GetProperty("line").GetInt32(),
                 Chars = s.GetProperty("chars").EnumerateArray().Select(w => w.EnumerateArray().Select(c => c.GetInt32()).ToList()).ToList(),
                 WLoose = s.GetProperty("wloose").EnumerateArray().Select(Box).ToList(),
                 WSpaced = wsp.ValueKind == JsonValueKind.Null ? null : Words(wsp),
                 Hw = s.GetProperty("hw").GetBoolean(),
                 Alt = alt.ValueKind == JsonValueKind.Null ? null : (alt[0].GetString()!, Words(alt[1])),
-                AltConf = (float)s.GetProperty("alt_conf").GetDouble(),
+                AltConf = s.GetProperty("alt_conf").GetDouble(),
                 Wg = s.GetProperty("wg").GetString(),
             });
         }

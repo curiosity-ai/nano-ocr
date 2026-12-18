@@ -15,15 +15,15 @@ public sealed class Seg
     public required string Text { get; set; }
     /// <summary>[4] page pixels (ink).</summary>
     public required float[] Box { get; set; }
-    /// <summary>Font size / line height, pixels.</summary>
-    public required float Size { get; set; }
+    /// <summary>Font size / line height, pixels (a Python float: double).</summary>
+    public required double Size { get; set; }
     public float Bold { get; set; }
     public int Quarter { get; set; }
     /// <summary>[(box [4], text)].</summary>
     public List<Word> Words { get; set; } = [];
     /// <summary>"text" (text layer) or "ocr".</summary>
     public string Source { get; set; } = "text";
-    public float Conf { get; set; } = 1.0f;
+    public double Conf { get; set; } = 1.0;
     /// <summary>Text line id: segments of one printed line share it.</summary>
     public int Line { get; set; } = -1;
     /// <summary>Text layer: per word, its character ids (Chars).</summary>
@@ -37,7 +37,7 @@ public sealed class Seg
     /// <summary>(text, words) of L's own reading when the handwriting reader replaced it.</summary>
     public (string Text, List<Word> Words)? Alt { get; set; }
     /// <summary>L's own confidence for that reading.</summary>
-    public float AltConf { get; set; }
+    public double AltConf { get; set; }
     /// <summary>WordGraph's own label for this segment.</summary>
     public string? Wg { get; set; }
 

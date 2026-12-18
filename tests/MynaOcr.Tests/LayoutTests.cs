@@ -51,19 +51,19 @@ public class LayoutTests
     {
         Text = s.GetProperty("text").GetString()!,
         Box = F32(s.GetProperty("box")),
-        Size = (float)s.GetProperty("size").GetDouble(),
+        Size = s.GetProperty("size").GetDouble(),
         Bold = (float)s.GetProperty("bold").GetDouble(),
         Quarter = s.GetProperty("quarter").GetInt32(),
         Words = Words(s.GetProperty("words")),
         Source = s.GetProperty("source").GetString()!,
-        Conf = (float)s.GetProperty("conf").GetDouble(),
+        Conf = s.GetProperty("conf").GetDouble(),
         Line = s.GetProperty("line").GetInt32(),
         Chars = [.. s.GetProperty("chars").EnumerateArray().Select(w => w.EnumerateArray().Select(c => c.GetInt32()).ToList())],
         WLoose = [.. s.GetProperty("wloose").EnumerateArray().Select(F32)],
         WSpaced = s.GetProperty("wspaced").ValueKind == JsonValueKind.Null ? null : Words(s.GetProperty("wspaced")),
         Hw = s.GetProperty("hw").GetBoolean(),
         Alt = s.GetProperty("alt").ValueKind == JsonValueKind.Null ? null : (s.GetProperty("alt")[0].GetString()!, Words(s.GetProperty("alt")[1])),
-        AltConf = (float)s.GetProperty("alt_conf").GetDouble(),
+        AltConf = s.GetProperty("alt_conf").GetDouble(),
         Wg = s.GetProperty("wg").ValueKind == JsonValueKind.Null ? null : s.GetProperty("wg").GetString(),
     };
 
