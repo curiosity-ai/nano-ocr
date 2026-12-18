@@ -78,6 +78,6 @@ public static partial class Render
         return PyUnicode.IsUpper(r.ToString());
     }
 
-    /// <summary>Python's <c>str.lower()</c> for the lexicon (simple case mapping; Python's full mapping differs only for 'İ').</summary>
-    public static string PyLower(string s) => s.ToLowerInvariant();
+    /// <summary>Python's <c>str.lower()</c> (full case mapping, final sigma, CPython's Unicode version).</summary>
+    public static string PyLower(string s) => PyText.Lower(s);
 }
