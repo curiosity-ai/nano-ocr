@@ -9,7 +9,7 @@ namespace MynaOcr;
 /// loose box height, nearest 0.52; underline: between 0.75 and 1.45, nearest 0.95); each slot gives a fixed-length block
 /// (zeros when empty). All arithmetic in double, as Python's.
 /// </summary>
-public static class ShrikeFeatures
+public static partial class ShrikeFeatures
 {
     /// <summary><c>features.FEATS</c>.</summary>
     public static readonly string[] Feats =

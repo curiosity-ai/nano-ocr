@@ -10,7 +10,7 @@ namespace MynaOcr;
 /// Markdown (<see cref="MarkMarkdown"/>). Positions are code-point indices, as in Python; strings are handled as code-point
 /// arrays internally.
 /// </summary>
-public static class ShrikeApply
+public static partial class ShrikeApply
 {
     /// <summary><c>apply.CTX</c>: words of context kept on each side of a span.</summary>
     public const int Ctx = 6;

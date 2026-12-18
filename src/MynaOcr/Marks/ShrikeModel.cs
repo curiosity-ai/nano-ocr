@@ -8,7 +8,7 @@ namespace MynaOcr;
 /// <c>*_present == 0</c>) are never marked in that slot. The module's class <c>Model</c> is this type (a bare
 /// <c>Model</c> would be too generic a name in the <c>MynaOcr</c> namespace).
 /// </summary>
-public sealed class ShrikeModel
+public sealed partial class ShrikeModel
 {
     /// <summary>A tree node: a split, or a leaf when <see cref="Left"/> is null.</summary>
     internal sealed class Node

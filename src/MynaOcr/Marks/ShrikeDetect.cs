@@ -12,9 +12,10 @@ namespace MynaOcr;
 /// </summary>
 /// <remarks>
 /// Not ported (unreachable with default options): <c>scan_regions</c> / <c>page_mode</c> (auto mode), the image path
-/// (<c>scan.py</c>, <c>detect_image</c>, <c>as_pdf</c>), <c>textcheck.py</c> and <c>words.py</c>.
+/// (<c>scan.py</c>, <c>detect_image</c>, <c>as_pdf</c>), <c>textcheck.py</c> and <c>words.py</c>. detect()'s check that the page
+/// index is inside the document (a ValueError) is the caller's: the pipeline only passes pages it is converting.
 /// </remarks>
-public static class ShrikeDetect
+public static partial class ShrikeDetect
 {
     private static readonly ConcurrentDictionary<string, ShrikeModel> Models = new(StringComparer.Ordinal);
 
