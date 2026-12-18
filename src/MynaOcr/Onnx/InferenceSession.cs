@@ -18,15 +18,46 @@ public sealed class InferenceSession
     private readonly List<OnnxNode> _fusedNodes;
     private readonly Operators.Kernel[] _fusedKernels;
 
+    private readonly string[] _inputs;
+
     /// <summary>Creates a session over a parsed model.</summary>
     public InferenceSession(OnnxModel model)
+        : this(model, model.Graph, null)
+    {
+    }
+
+    /// <summary>
+    /// A session over <paramref name="graph"/>. For a control-flow subgraph, <paramref name="outer"/> is the
+    /// enclosing graph's constants: a name the subgraph reads from the outer scope becomes one of this
+    /// session's constants when the outer graph holds it as a constant, and an input otherwise (the
+    /// <c>If</c> node passes those in, see <see cref="ControlFlow"/>).
+    /// </summary>
+    private InferenceSession(OnnxModel model, OnnxGraph graph, IReadOnlyDictionary<string, Tensor>? outer)
     {
         Model = model;
-        _graph = model.Graph;
+        _graph = graph;
         foreach (var (name, t) in _graph.Initializers)
         {
             _constants[name] = t;
         }
+
+        var inputs = _graph.Inputs.Select(i => i.Name).ToList();
+        if (outer is not null)
+        {
+            foreach (string name in ControlFlow.FreeNames(graph))
+            {
+                if (outer.TryGetValue(name, out Tensor? c))
+                {
+                    _constants[name] = c;
+                }
+                else
+                {
+                    inputs.Add(name);
+                }
+            }
+        }
+
+        _inputs = [.. inputs];
 
         foreach (OnnxNode node in _graph.Nodes)
         {
@@ -40,6 +71,19 @@ public sealed class InferenceSession
         }
 
         FoldConstants();
+        for (int i = 0; i < _nodes.Count; i++)
+        {
+            if (_nodes[i].OpType == "If" && _nodes[i].Domain is "" or "ai.onnx")
+            {
+                _nodes[i] = ControlFlow.BindIf(_nodes[i], g =>
+                {
+                    var branch = new InferenceSession(model, g, _constants);
+                    _branches.Add(branch);
+                    return branch;
+                });
+            }
+        }
+
         _kernels = new Operators.Kernel[_nodes.Count];
         for (int i = 0; i < _nodes.Count; i++)
         {
@@ -60,7 +104,7 @@ public sealed class InferenceSession
         _fusedKernels = _fusedNodes.Select(n => Operators.Resolve(n)!).ToArray();
         _plan = new Lazy<Plan>(() => BuildPlan(_nodes));
         _fusedPlan = new Lazy<Plan>(() => BuildPlan(_fusedNodes));
-        InputNames = _graph.Inputs.Select(i => i.Name).ToArray();
+        InputNames = _inputs;
         OutputNames = _graph.Outputs.Select(o => o.Name).ToArray();
     }
 
@@ -86,7 +130,21 @@ public sealed class InferenceSession
     public IReadOnlyList<OnnxNode> FusedNodes => _fusedNodes;
 
     /// <summary>Accumulates time per operator type when set (thread-safe; concurrent runs add up).</summary>
-    public Dictionary<string, double>? Profile { get; set; }
+    public Dictionary<string, double>? Profile
+    {
+        get => _profile;
+        set
+        {
+            _profile = value;
+            foreach (InferenceSession branch in _branches)
+            {
+                branch.Profile = value;
+            }
+        }
+    }
+
+    private Dictionary<string, double>? _profile;
+    private readonly List<InferenceSession> _branches = [];
 
     /// <summary>
     /// Runs the graph. Returns the graph outputs, in <see cref="OutputNames"/> order. The caller
@@ -113,9 +171,9 @@ public sealed class InferenceSession
             values[slot] = t;
         }
 
-        for (int i = 0; i < _graph.Inputs.Count; i++)
+        for (int i = 0; i < _inputs.Length; i++)
         {
-            string name = _graph.Inputs[i].Name;
+            string name = _inputs[i];
             if (!inputs.TryGetValue(name, out Tensor? t))
             {
                 throw new ArgumentException($"Missing graph input '{name}'.", nameof(inputs));
@@ -278,7 +336,7 @@ public sealed class InferenceSession
             plan.Constants.Add((Slot(name), t));
         }
 
-        plan.InputSlots = _graph.Inputs.Select(i => Slot(i.Name)).ToArray();
+        plan.InputSlots = _inputs.Select(Slot).ToArray();
         plan.NodeInputs = nodes.Select(n => n.Inputs.Select(x => x.Length == 0 ? -1 : Slot(x)).ToArray()).ToArray();
         plan.NodeOutputs = nodes.Select(n => n.Outputs.Select(x => x.Length == 0 ? -1 : Slot(x)).ToArray()).ToArray();
         plan.OutputSlots = _graph.Outputs.Select(o => Slot(o.Name)).ToArray();

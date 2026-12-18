@@ -139,6 +139,60 @@ internal static class Activations
     }
 
     /// <summary>
+    /// The logistic function exactly as ONNX Runtime computes it (MLAS <c>MlasComputeLogisticF32KernelFma3</c>,
+    /// <c>logistic.cpp</c>): <c>x</c> clamped to <c>[−18, 18]</c>, the odd rational approximation
+    /// <c>x·p(x²) / q(x²) + 1/2</c> with Horner steps as fused multiply-adds, and the result clamped at 0.
+    /// Bit-identical to ORT's output. Its error is absolute (~1e-7), not relative, so it departs far from
+    /// <c>1/(1+e^−x)</c> in the far negative tail — which is what a <c>Log(Sigmoid)</c> then reads, and why
+    /// the recognizers' log-probabilities only match ORT with this formula.
+    /// </summary>
+    public static void Logistic(ReadOnlySpan<float> x, Span<float> z)
+    {
+        int i = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            for (; i + 8 <= x.Length; i += 8)
+            {
+                Logistic(Vector256.Create(x.Slice(i, 8))).CopyTo(z.Slice(i, 8));
+            }
+
+        }
+
+        for (; i < x.Length; i++)
+        {
+            float v = Math.Min(Math.Max(x[i], -18f), 18f);
+            float v2 = v * v;
+            float p = MathF.FusedMultiplyAdd(v2, 4.37031012579801e-11f, 1.15627324459942e-07f);
+            p = MathF.FusedMultiplyAdd(p, v2, 6.08574864600143e-05f);
+            p = MathF.FusedMultiplyAdd(p, v2, 8.51377133304701e-03f);
+            p = MathF.FusedMultiplyAdd(p, v2, 2.48287947061529e-01f);
+            float q = MathF.FusedMultiplyAdd(v2, 6.10247389755681e-13f, 5.76102136993427e-09f);
+            q = MathF.FusedMultiplyAdd(q, v2, 6.29106785017040e-06f);
+            q = MathF.FusedMultiplyAdd(q, v2, 1.70198817374094e-03f);
+            q = MathF.FusedMultiplyAdd(q, v2, 1.16817656904453e-01f);
+            q = MathF.FusedMultiplyAdd(q, v2, 9.93151921023180e-01f);
+            z[i] = Math.Max(((v * p) / q) + 0.5f, 0f);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> Logistic(Vector256<float> x)
+    {
+        Vector256<float> v = Vector256.Min(Vector256.Max(x, Vector256.Create(-18f)), Vector256.Create(18f));
+        Vector256<float> v2 = v * v;
+        Vector256<float> p = Vector256.FusedMultiplyAdd(v2, Vector256.Create(4.37031012579801e-11f), Vector256.Create(1.15627324459942e-07f));
+        p = Vector256.FusedMultiplyAdd(p, v2, Vector256.Create(6.08574864600143e-05f));
+        p = Vector256.FusedMultiplyAdd(p, v2, Vector256.Create(8.51377133304701e-03f));
+        p = Vector256.FusedMultiplyAdd(p, v2, Vector256.Create(2.48287947061529e-01f));
+        Vector256<float> q = Vector256.FusedMultiplyAdd(v2, Vector256.Create(6.10247389755681e-13f), Vector256.Create(5.76102136993427e-09f));
+        q = Vector256.FusedMultiplyAdd(q, v2, Vector256.Create(6.29106785017040e-06f));
+        q = Vector256.FusedMultiplyAdd(q, v2, Vector256.Create(1.70198817374094e-03f));
+        q = Vector256.FusedMultiplyAdd(q, v2, Vector256.Create(1.16817656904453e-01f));
+        q = Vector256.FusedMultiplyAdd(q, v2, Vector256.Create(9.93151921023180e-01f));
+        return Vector256.Max(((v * p) / q) + Vector256.Create(0.5f), Vector256<float>.Zero);
+    }
+
+    /// <summary>
     /// <c>softplus(x)</c>: <c>x + log(1 + e^−x)</c> for <c>x &gt; 0</c>, else <c>log(1 + e^x)</c> —
     /// written as <c>max(x, 0) + log(1 + e^−|x|)</c> (adding +0 is exact) and evaluated in
     /// blocks with the vectorized exp and log.

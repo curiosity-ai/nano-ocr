@@ -1,0 +1,85 @@
+using System.Diagnostics;
+using System.Text.Json;
+using MynaOcr.Onnx;
+
+namespace MynaOcr.Tests;
+
+/// <summary>
+/// A measurement, not a check: <c>MYNA_BENCH=1</c> times the interpreter on the runs
+/// <c>tools/reference/bench_models.py</c> chose (tests/fixtures/bench/runs.json), warm, best and median of
+/// <c>MYNA_BENCH_RUNS</c> (default 7), on <c>MYNA_BENCH_THREADS</c> threads (default 1), and prints them beside
+/// onnxruntime's figures from the same script (<c>ort_t&lt;threads&gt;.json</c>). With <c>MYNA_BENCH_PROFILE=1</c> it adds
+/// each model's slowest operators. Skipped otherwise.
+/// </summary>
+public class ModelBenchTests
+{
+    [Fact]
+    public void Bench()
+    {
+        if (Environment.GetEnvironmentVariable("MYNA_BENCH") != "1") Assert.Skip("set MYNA_BENCH=1");
+        string models = TestData.RequireModels();
+        string dir = TestData.RequireFixture("bench");
+        int n = int.TryParse(Environment.GetEnvironmentVariable("MYNA_BENCH_RUNS"), out int r) ? r : 7;
+        int threads = int.TryParse(Environment.GetEnvironmentVariable("MYNA_BENCH_THREADS"), out int t) ? t : 1;
+        string? only = Environment.GetEnvironmentVariable("MYNA_BENCH_ONLY");
+        bool profile = Environment.GetEnvironmentVariable("MYNA_BENCH_PROFILE") == "1";
+        var runs = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "runs.json"))).RootElement;
+        string ortFile = Path.Combine(dir, $"ort_t{threads}.json");
+        JsonElement? ort = File.Exists(ortFile) ? JsonDocument.Parse(File.ReadAllText(ortFile)).RootElement : null;
+        var lines = new List<string> { $"{"run",-32} {"C# best",9} {"median",9} {"ORT best",9} {"median",9} {"C#/ORT",7}" };
+        var sessions = new Dictionary<string, InferenceSession>();
+        using var scope = Core.Parallelism.Use(threads);
+        foreach (JsonProperty entry in runs.EnumerateObject())
+        {
+            if (only is not null && !entry.Name.Contains(only, StringComparison.Ordinal)) continue;
+            string model = entry.Value[0].GetString()!, file = entry.Value[1].GetString()!;
+            if (!sessions.TryGetValue(model, out InferenceSession? session))
+            {
+                sessions[model] = session = new InferenceSession(Path.Combine(models, model));
+            }
+
+            var rec = Npz.Load(file);
+            var feeds = rec.Where(kv => kv.Key.StartsWith("in.")).ToDictionary(kv => kv.Key[3..], kv => kv.Value);
+            for (int w = 0; w < 3; w++) Release(session.Run(feeds));
+            var times = new List<double>();
+            for (int i = 0; i < n; i++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                Tensor[] outs = session.Run(feeds);
+                times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                Release(outs);
+            }
+
+            times.Sort();
+            double best = times[0], median = times[times.Count / 2];
+            double ob = double.NaN, om = double.NaN;
+            if (ort is { } o && o.TryGetProperty(entry.Name, out JsonElement oe))
+            {
+                ob = oe.GetProperty("best").GetDouble();
+                om = oe.GetProperty("median").GetDouble();
+            }
+
+            lines.Add($"{entry.Name,-32} {best,9:F2} {median,9:F2} {ob,9:F2} {om,9:F2} {best / ob,7:F2}");
+            if (profile)
+            {
+                session.Profile = new Dictionary<string, double>();
+                for (int i = 0; i < n; i++) Release(session.Run(feeds));
+                foreach (var (k, v) in session.Profile.Where(kv => !kv.Key.StartsWith('#')).OrderByDescending(kv => kv.Value).Take(8))
+                {
+                    lines.Add($"    {v / n,8:F3} ms  x{session.Profile["#" + k] / n,4:F0}  {k}");
+                }
+
+                session.Profile = null;
+            }
+        }
+
+        string report = string.Join("\n", lines);
+        File.WriteAllText(Environment.GetEnvironmentVariable("MYNA_BENCH_OUT") ?? Path.Combine(Path.GetTempPath(), "myna_bench.txt"), report);
+        TestContext.Current.TestOutputHelper?.WriteLine(report);
+    }
+
+    private static void Release(Tensor[] tensors)
+    {
+        foreach (Tensor t in tensors) t.Release();
+    }
+}

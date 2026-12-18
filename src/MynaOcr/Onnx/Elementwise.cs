@@ -7,11 +7,11 @@ internal static partial class Operators
 {
     internal enum BinaryOp { Add, Sub, Mul, Div, Pow, Mod, FMod }
 
-    internal enum CompareOp { Less, Greater, Equal }
+    internal enum CompareOp { Less, Greater, Equal, LessOrEqual, GreaterOrEqual }
 
     internal enum LogicOp { And, Or, Xor }
 
-    internal enum UnaryOp { Abs, Neg, Sqrt, Exp, Sin, Cos, Erf, Reciprocal, Relu, Sigmoid, HardSwish, Softplus, Tanh }
+    internal enum UnaryOp { Abs, Neg, Sqrt, Exp, Sin, Cos, Erf, Reciprocal, Relu, Sigmoid, HardSwish, Softplus, Tanh, Log }
 
     internal static Tensor Binary(Tensor a, Tensor b, BinaryOp op)
     {
@@ -173,7 +173,7 @@ internal static partial class Operators
             for (int i = 0; i < n; i++)
             {
                 float p = x[oa[i]], q = y[ob[i]];
-                z[i] = op switch { CompareOp.Less => p < q, CompareOp.Greater => p > q, _ => p == q };
+                z[i] = op switch { CompareOp.Less => p < q, CompareOp.Greater => p > q, CompareOp.LessOrEqual => p <= q, CompareOp.GreaterOrEqual => p >= q, _ => p == q };
             }
         }
         else if (a.Type == ElementType.Int64)
@@ -182,7 +182,7 @@ internal static partial class Operators
             for (int i = 0; i < n; i++)
             {
                 long p = x[oa[i]], q = y[ob[i]];
-                z[i] = op switch { CompareOp.Less => p < q, CompareOp.Greater => p > q, _ => p == q };
+                z[i] = op switch { CompareOp.Less => p < q, CompareOp.Greater => p > q, CompareOp.LessOrEqual => p <= q, CompareOp.GreaterOrEqual => p >= q, _ => p == q };
             }
         }
         else
@@ -191,7 +191,7 @@ internal static partial class Operators
             for (int i = 0; i < n; i++)
             {
                 bool p = x[oa[i]], q = y[ob[i]];
-                z[i] = op switch { CompareOp.Equal => p == q, CompareOp.Less => !p && q, _ => p && !q };
+                z[i] = op switch { CompareOp.Equal => p == q, CompareOp.Less => !p && q, CompareOp.Greater => p && !q, CompareOp.LessOrEqual => !p || q, _ => p || !q };
             }
         }
 
@@ -311,9 +311,10 @@ internal static partial class Operators
             case UnaryOp.Sin: TensorPrimitives.Sin(x, z); break;
             case UnaryOp.Cos: TensorPrimitives.Cos(x, z); break;
             case UnaryOp.Tanh: TensorPrimitives.Tanh(x, z); break;
+            case UnaryOp.Log: TensorPrimitives.Log(x, z); break;
             case UnaryOp.Reciprocal: TensorPrimitives.Reciprocal(x, z); break;
             case UnaryOp.Relu: TensorPrimitives.Max(x, 0f, z); break;
-            case UnaryOp.Sigmoid: TensorPrimitives.Sigmoid(x, z); break;
+            case UnaryOp.Sigmoid: Activations.Logistic(x, z); break;
             case UnaryOp.HardSwish: Activations.HardSwish(x, z); break;
             case UnaryOp.Softplus:
                 Activations.Softplus(x, z);
@@ -419,4 +420,68 @@ internal static partial class Operators
         OnnxModel.DataTypes.Uint32 => (uint)v,
         _ => v,
     };
+
+    /// <summary>
+    /// ONNX <c>Max</c> / <c>Min</c>: the element-wise extreme of any number of broadcast inputs, folded left to
+    /// right. A NaN propagates (ONNX Runtime's float <c>Max</c> / <c>Min</c> return NaN where either side is NaN).
+    /// </summary>
+    internal static Tensor Extreme(List<Tensor?> inputs, bool max)
+    {
+        Tensor acc = inputs[0]!;
+        bool owned = false;
+        for (int k = 1; k < inputs.Count; k++)
+        {
+            Tensor next = ExtremePair(acc, inputs[k]!, max);
+            if (owned)
+            {
+                acc.Release();
+            }
+
+            acc = next;
+            owned = true;
+        }
+
+        return owned ? acc : acc.Reshape((int[])acc.Shape.Clone());
+    }
+
+    private static Tensor ExtremePair(Tensor a, Tensor b, bool max)
+    {
+        int[] shape = Broadcast.Shape(a.Shape, b.Shape);
+        if (a.Type == ElementType.Float)
+        {
+            Tensor result = Tensor.Float(shape);
+            float[] x = a.FloatArray, y = b.FloatArray, z = result.FloatArray;
+            if (a.Shape.AsSpan().SequenceEqual(b.Shape))
+            {
+                if (max) TensorPrimitives.Max(a.Floats, b.Floats, result.Floats);
+                else TensorPrimitives.Min(a.Floats, b.Floats, result.Floats);
+                return result;
+            }
+
+            int[] oa = Broadcast.Offsets(a.Shape, shape), ob = Broadcast.Offsets(b.Shape, shape);
+            for (int i = 0; i < result.Length; i++)
+            {
+                float p = x[oa[i]], q = y[ob[i]];
+                z[i] = max ? MathF.Max(p, q) : MathF.Min(p, q);
+            }
+
+            return result;
+        }
+
+        if (a.Type == ElementType.Int64)
+        {
+            Tensor result = Tensor.Int64(shape);
+            long[] x = a.LongArray, y = b.LongArray, z = result.LongArray;
+            int[] oa = Broadcast.Offsets(a.Shape, shape), ob = Broadcast.Offsets(b.Shape, shape);
+            for (int i = 0; i < result.Length; i++)
+            {
+                long p = x[oa[i]], q = y[ob[i]];
+                z[i] = max ? Math.Max(p, q) : Math.Min(p, q);
+            }
+
+            return result;
+        }
+
+        throw new NotSupportedException($"{(max ? "Max" : "Min")} on {a.Type}.");
+    }
 }
