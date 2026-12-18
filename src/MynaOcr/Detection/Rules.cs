@@ -1,0 +1,209 @@
+using MynaOcr.Imaging;
+
+namespace MynaOcr;
+
+/// <summary>
+/// Port of <c>rules.py</c>: ruling lines from pixels. A rule is a long thin run of dark pixels: horizontal ones survive a
+/// morphological opening with a wide flat kernel, vertical ones with a tall narrow one; opened pixels are grouped into
+/// connected pieces, each one rule box (a thick piece gives its two long edges); pieces inside a text segment are
+/// dropped.
+/// </summary>
+public static class Rules
+{
+    public const double MinHUnits = 3.0;
+    public const double MinVUnits = 1.6;
+    public const double MinFrac = 0.02;
+    public const double ThinUnits = 0.35;
+    public const double BandRatio = 4.0;
+    public const int MaxSide = 2000;
+    public const int MaxRules = 300;
+
+    private static readonly Lock Gate = new();
+    private static GrayImage? _cacheKey;
+    private static (double S, int H, int W, GrayImage B) _cacheImg;
+    private static readonly Dictionary<(int, int), (List<int[]> H, List<int[]> V)> CachePieces = [];
+
+    /// <summary><c>_binary(gray)</c>: dark against its 31×31 neighbourhood by 20 levels, or darker than Otsu's threshold (at most 160); 0/1.</summary>
+    public static GrayImage Binary(GrayImage g)
+    {
+        GrayImage bg = Cv.Blur(g, 31, 31);
+        var (t, _) = Cv.Threshold(g, 0, 255, ThresholdType.Binary, otsu: true);
+        GrayImage m = Cv.CompareLess(Cv.Add(g, 20), bg);
+        GrayImage m2 = Cv.CompareLess(g, Math.Min(t, 160));
+        for (int i = 0; i < g.Width * g.Height; i++) m.Pixels[i] = (byte)((m.Pixels[i] | m2.Pixels[i]) >> 7);
+        return m;
+    }
+
+    /// <summary>
+    /// <c>_pieces(mask, horizontal, join)</c>: connected pieces of the mask after a slight dilation across the rule
+    /// direction, as (x0, y0, x1, y1); only the mask's bounding box (plus the dilation's reach, its origin on an even
+    /// pixel) is labelled, which decides OpenCV's piece order.
+    /// </summary>
+    private static List<int[]> Pieces(GrayImage mask, bool horizontal, int join)
+    {
+        int h = mask.Height, w = mask.Width;
+        int r0 = -1, r1 = -1, c0 = int.MaxValue, c1 = -1;
+        for (int y = 0; y < h; y++)
+        {
+            ReadOnlySpan<byte> row = mask.Pixels.AsSpan(y * w, w);
+            int first = row.IndexOfAnyExcept((byte)0);
+            if (first < 0) continue;
+            if (r0 < 0) r0 = y;
+            r1 = y;
+            c0 = Math.Min(c0, first);
+            c1 = Math.Max(c1, row.LastIndexOfAnyExcept((byte)0));
+        }
+
+        if (r0 < 0) return [];
+        int oy = Math.Max(0, r0 - join) & ~1, ox = Math.Max(0, c0 - join) & ~1;
+        int ey = Math.Min(h, r1 + join + 1), ex = Math.Min(w, c1 + join + 1);
+        var sub = new GrayImage(ex - ox, ey - oy);
+        for (int y = oy; y < ey; y++) mask.Pixels.AsSpan((y * w) + ox, ex - ox).CopyTo(sub.Pixels.AsSpan((y - oy) * sub.Width));
+        GrayImage d = horizontal ? Cv.Dilate(sub, 1, join) : Cv.Dilate(sub, join, 1);
+        ConnectedComponents.Result cc = Cv.ConnectedComponentsWithStats(d, 8);
+        var res = new List<int[]>();
+        for (int l = 1; l < cc.Count; l++)
+        {
+            var st = cc.Stats[l];
+            res.Add([st.Left + ox, st.Top + oy, st.Left + ox + st.Width, st.Top + oy + st.Height]);
+        }
+
+        return res;
+    }
+
+    /// <summary><c>_prep(gray)</c>: (scale, working size, binary), cached for the last page image.</summary>
+    private static (double S, int H, int W, GrayImage B) Prep(GrayImage gray)
+    {
+        lock (Gate)
+        {
+            if (ReferenceEquals(_cacheKey, gray)) return _cacheImg;
+        }
+
+        int hh = gray.Height, ww = gray.Width;
+        double s = Math.Min(1.0, MaxSide / (double)Math.Max(hh, ww));
+        GrayImage g = s < 1 ? Pyramid.Area(gray, Math.Max(1, (int)(ww * s)), Math.Max(1, (int)(hh * s))) : gray;
+        GrayImage b = Binary(g);
+        lock (Gate)
+        {
+            _cacheKey = gray;
+            _cacheImg = (s, g.Height, g.Width, b);
+            CachePieces.Clear();
+        }
+
+        return (s, g.Height, g.Width, b);
+    }
+
+    /// <summary>
+    /// <c>find_rules(gray, unit, seg_boxes)</c> → (horizontal rules <c>[M, 4]</c>, vertical rules <c>[M, 4]</c>), float32
+    /// page pixels. <paramref name="unit"/> is the median text-line height (sets the minimum rule length).
+    /// </summary>
+    public static (List<float[]> Hr, List<float[]> Vr) FindRules(GrayImage gray, double unit, IReadOnlyList<float[]>? segBoxes = null)
+    {
+        var (s, h, w, b) = Prep(gray);
+        double u = Math.Max(unit * s, 4.0);
+        int lh = (int)Math.Max(MinHUnits * u, MinFrac * w);
+        int lv = (int)Math.Max(MinVUnits * u, MinFrac * h);
+        (List<int[]> H, List<int[]> V) pk;
+        bool hit;
+        lock (Gate)
+        {
+            hit = CachePieces.TryGetValue((lh, lv), out pk);
+        }
+
+        if (!hit)
+        {
+            GrayImage ho = Cv.MorphologyEx(b, MorphOp.Open, lh, 1);
+            GrayImage vo = Cv.MorphologyEx(b, MorphOp.Open, 1, lv);
+            pk = (Pieces(ho, true, 3), Pieces(vo, false, 3));
+            lock (Gate)
+            {
+                if (ReferenceEquals(_cacheKey, gray)) CachePieces[(lh, lv)] = pk;
+            }
+        }
+
+        double thin = ThinUnits * u;
+        var hr = new List<int[]>();
+        var vr = new List<int[]>();
+        foreach (int[] p in pk.H)
+        {
+            int x0 = p[0], y0 = p[1], x1 = p[2], y1 = p[3];
+            if (x1 - x0 < lh) continue;
+            if (y1 - y0 > thin)
+            {
+                if (x1 - x0 < Math.Max(BandRatio * (y1 - y0), 2 * lh)) continue;
+                hr.Add([x0, y0, x1, y0 + 1]);
+                hr.Add([x0, y1 - 1, x1, y1]);
+            }
+            else
+            {
+                hr.Add([x0, y0, x1, y1]);
+            }
+        }
+
+        foreach (int[] p in pk.V)
+        {
+            int x0 = p[0], y0 = p[1], x1 = p[2], y1 = p[3];
+            if (y1 - y0 < lv) continue;
+            if (x1 - x0 > thin)
+            {
+                if (y1 - y0 < Math.Max(BandRatio * (x1 - x0), 2 * lv)) continue;
+                vr.Add([x0, y0, x0 + 1, y1]);
+                vr.Add([x1 - 1, y0, x1, y1]);
+            }
+            else
+            {
+                vr.Add([x0, y0, x1, y1]);
+            }
+        }
+
+        float sf = (float)s;
+        List<float[]> hrf = Longest([.. hr.Select(r => r.Select(v => v / sf).ToArray())], 0);
+        List<float[]> vrf = Longest([.. vr.Select(r => r.Select(v => v / sf).ToArray())], 1);
+        if (segBoxes is { Count: > 0 })
+        {
+            hrf = [.. hrf.Where((r, i) => !Inside(r, segBoxes, 0))];
+            vrf = [.. vrf.Where((r, i) => !Inside(r, segBoxes, 1))];
+        }
+
+        return (hrf, vrf);
+    }
+
+    /// <summary><c>_longest(r, axis)</c>: the <see cref="MaxRules"/> longest (stable order by decreasing length).</summary>
+    private static List<float[]> Longest(List<float[]> r, int axis)
+    {
+        if (r.Count <= MaxRules) return r;
+        return [.. r.Select((v, i) => (v, i)).OrderBy(t => -(t.v[2 + axis] - t.v[axis])).ThenBy(t => t.i).Take(MaxRules).Select(t => t.v)];
+    }
+
+    /// <summary>
+    /// <c>_inside(r, sb, along)</c> for one rule: a stroke of a segment's letters, not a rule — horizontal: within the
+    /// box's middle 80% vertically and mostly within it horizontally; vertical: no longer than the box is tall (80%
+    /// overlap) and inside it horizontally.
+    /// </summary>
+    private static bool Inside(float[] q, IReadOnlyList<float[]> sb, int along)
+    {
+        foreach (float[] s in sb)
+        {
+            bool iny, inx;
+            if (along == 0)
+            {
+                float yc = (q[1] + q[3]) / 2f;
+                float hgt = s[3] - s[1];
+                iny = yc > s[1] + (0.1f * hgt) && yc < s[3] - (0.1f * hgt);
+                float ov = MathF.Min(q[2], s[2]) - MathF.Max(q[0], s[0]);
+                inx = ov > 0.8f * (q[2] - q[0]);
+            }
+            else
+            {
+                float ov = MathF.Min(q[3], s[3]) - MathF.Max(q[1], s[1]);
+                iny = ov > 0.8f * (q[3] - q[1]);
+                float xc = (q[0] + q[2]) / 2f;
+                inx = xc > s[0] + 1f && xc < s[2] - 1f;
+            }
+
+            if (iny && inx) return true;
+        }
+
+        return false;
+    }
+}

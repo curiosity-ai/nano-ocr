@@ -15,9 +15,18 @@ public static partial class Cv
     public static FloatImage Resize(FloatImage src, int width, int height, Interpolation interpolation) =>
         CvResize.Resize(src, width, height, interpolation);
 
-    /// <summary><c>cv2.getRotationMatrix2D((cx, cy), angle, scale)</c>: the 2×3 forward matrix, row-major.</summary>
-    public static double[] GetRotationMatrix2D(double cx, double cy, double angle, double scale) =>
-        CvWarp.RotationMatrix(cx, cy, angle, scale);
+    /// <summary>
+    /// <c>cv2.getRotationMatrix2D((cx, cy), angle, scale)</c>: the 2×3 forward matrix, row-major — OpenCV's
+    /// <c>getRotationMatrix2D_</c>: the centre is a <c>Point2f</c> (narrowed to float), <c>angle·(π/180)</c>.
+    /// </summary>
+    public static double[] GetRotationMatrix2D(double cx, double cy, double angle, double scale)
+    {
+        double x = (float)cx, y = (float)cy;
+        angle *= Math.PI / 180;
+        double alpha = Math.Cos(angle) * scale;
+        double beta = Math.Sin(angle) * scale;
+        return [alpha, beta, ((1 - alpha) * x) - (beta * y), -beta, alpha, (beta * x) + ((1 - alpha) * y)];
+    }
 
     /// <summary>
     /// <c>cv2.warpAffine(src, M, (w, h), flags=INTER_LINEAR, borderMode=BORDER_REPLICATE)</c> with the output the size
