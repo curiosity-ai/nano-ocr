@@ -13,6 +13,14 @@ public sealed class ExportPdfTests
     /// <summary>A 2-D uint8 .npy array.</summary>
     internal static GrayImage LoadNpy(string path)
     {
+        var (dims, data) = LoadNpyRaw(path);
+        Assert.Equal(2, dims.Length);
+        return new GrayImage(dims[1], dims[0], data);
+    }
+
+    /// <summary>A uint8 .npy array: its shape and bytes.</summary>
+    internal static (int[] Dims, byte[] Data) LoadNpyRaw(string path)
+    {
         byte[] b = File.ReadAllBytes(path);
         int hlen = BitConverter.ToUInt16(b, 8);
         string header = System.Text.Encoding.ASCII.GetString(b, 10, hlen);
@@ -21,8 +29,33 @@ public sealed class ExportPdfTests
         string shape = header[(header.IndexOf("'shape': (", StringComparison.Ordinal) + 10)..];
         shape = shape[..shape.IndexOf(')')];
         int[] dims = [.. shape.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(int.Parse)];
-        Assert.Equal(2, dims.Length);
-        return new GrayImage(dims[1], dims[0], b[(10 + hlen)..]);
+        return (dims, b[(10 + hlen)..]);
+    }
+
+    [Theory]
+    [MemberData(nameof(OutputFixtures.DocumentData), MemberType = typeof(OutputFixtures))]
+    public void OverlayMatchesOpenCv(string doc)
+    {
+        string dir = TestData.RequireFixture($"output/{doc}");
+        using JsonDocument j = OutputFixtures.Load(doc, "pages.json");
+        int k = 0;
+        foreach (JsonElement p in j.RootElement.GetProperty("pages").EnumerateArray())
+        {
+            Page page = OutputFixtures.Page(p.GetProperty("page"));
+            RgbImage ov = Export.Overlay(page, LoadNpy(Path.Combine(dir, $"gray_{k}.npy")));
+            var (dims, expected) = LoadNpyRaw(Path.Combine(dir, $"overlay_{k}.npy"));
+            Assert.Equal([ov.Height, ov.Width, 3], dims);
+            int diff = 0, first = -1;
+            for (int i = 0; i < expected.Length; i++)
+                if (expected[i] != ov.Pixels[i])
+                {
+                    diff++;
+                    if (first < 0) first = i;
+                }
+
+            Assert.True(diff == 0, $"page {k}: {diff} bytes differ, first at pixel ({first / 3 % ov.Width}, {first / 3 / ov.Width})");
+            k++;
+        }
     }
 
     [Theory]
@@ -92,5 +125,25 @@ public sealed class ExportPdfTests
         }
 
         Assert.Equal(3, n);
+    }
+
+    [Fact]
+    public void SyntheticOverlay()
+    {
+        using JsonDocument j = JsonDocument.Parse(File.ReadAllBytes(TestData.RequireFixture("output/synth_overlay.json")));
+        int n = 0;
+        foreach (JsonElement c in j.RootElement.EnumerateArray())
+        {
+            Page page = OutputFixtures.Page(c.GetProperty("page"));
+            var g = new GrayImage(c.GetProperty("gray_w").GetInt32(), c.GetProperty("gray_h").GetInt32(),
+                Convert.FromBase64String(c.GetProperty("gray").GetString()!));
+            byte[] expected = Convert.FromBase64String(c.GetProperty("overlay").GetString()!);
+            RgbImage ov = Export.Overlay(page, g);
+            int first = expected.AsSpan().CommonPrefixLength(ov.Pixels);
+            Assert.True(expected.AsSpan().SequenceEqual(ov.Pixels), $"case {n}: first difference at pixel ({first / 3 % ov.Width}, {first / 3 / ov.Width})");
+            n++;
+        }
+
+        Assert.Equal(40, n);
     }
 }

@@ -10,7 +10,7 @@ Runs the real pipeline over tests/data (or the documents given) and records, per
   <doc>/gray_<k>.npy  the page image cli.py hands SearchablePDF / overlay (cli._page_images)
   <doc>/jpeg_<k>.jpg  cv2.imencode(".jpg", gray, quality 80): the image stream SearchablePDF embeds
   <doc>/searchable.pdf  SearchablePDF().add(gray, page) for every page, then save()
-  <doc>/overlay_<k>.png overlay(page, gray) (RGB)
+  <doc>/overlay_<k>.png overlay(page, gray) as cli.py writes it, and overlay_<k>.npy (the RGB array)
   vocab.json          render.VOCAB (sorted): the lexicon word set hyphen_join consults
 
   /home/user/pyref/bin/python tools/reference/dump_output.py [docs...] [--models DIR] [--out DIR]
@@ -172,7 +172,9 @@ def main():
             with open(os.path.join(d, f"jpeg_{k}.jpg"), "wb") as f:
                 f.write(jpg.tobytes())
             np.save(os.path.join(d, f"resized_{k}.npy"), np.ascontiguousarray(gg))
-            cv2.imwrite(os.path.join(d, f"overlay_{k}.png"), cv2.cvtColor(overlay(p, g), cv2.COLOR_RGB2BGR))
+            ov = overlay(p, g)
+            cv2.imwrite(os.path.join(d, f"overlay_{k}.png"), cv2.cvtColor(ov, cv2.COLOR_RGB2BGR))
+            np.save(os.path.join(d, f"overlay_{k}.npy"), np.ascontiguousarray(ov))
             w.add(g, p)
         w.save(os.path.join(d, "searchable.pdf"))
         print(f"{name}: {len(pages)} pages, {len(st_render)} page_html calls, {len(st_marks['detect'])} detect, "

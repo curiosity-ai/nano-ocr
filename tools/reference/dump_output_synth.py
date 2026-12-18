@@ -9,6 +9,8 @@
                       predictions, spans (detect._page_spans)
   synth_mark.json     HTML / Markdown + spans -> mark_markdown / mark_html output (exact, fuzzy, glued, short spans,
                       pre-existing marks, links, tables)
+  synth_overlay.json  overlay() of synthetic pages: boxes partly or wholly off the page, every label colour, unknown and
+                      non-ASCII labels, line thickness 1-3
   synth_pdf.json      SearchablePDF over synthetic pages (any script, every quarter, odd boxes) with small random
                       images: the bytes (base64) and the inputs
 
@@ -237,6 +239,30 @@ def synth_pdf(rng, n):
     return {"pages": pages, "pdf": base64.b64encode(data).decode()}
 
 
+def synth_overlay(rng, n):
+    from myna_ocr.document import Page, Seg, Block
+    from myna_ocr.export import overlay
+    out = []
+    for k in range(n):
+        W, H = rng.choice([(rng.randint(30, 400), rng.randint(30, 400)), (rng.randint(1200, 4300), rng.randint(200, 600))])
+        g = np.full((H, W), 255, np.uint8)
+        g[rng.randrange(H), :] = rng.randrange(256)
+        segs, blocks = [], []
+        for _ in range(rng.randint(0, 8)):
+            x0, y0 = rng.uniform(-40, W + 10), rng.uniform(-40, H + 10)
+            segs.append(Seg(text="x", box=np.array([x0, y0, x0 + rng.uniform(-60, 200), y0 + rng.uniform(-10, 60)], np.float32), size=10.0))
+        for _ in range(rng.randint(1, 6)):
+            x0, y0 = rng.uniform(-40, W + 10), rng.uniform(-40, H + 10)
+            lab = rng.choice(LABELS + ["weird_\u00fc", "UPPER Case!", "", "a~{}|"])
+            blocks.append(Block(lab, [], np.array([x0, y0, x0 + rng.uniform(-60, 300), y0 + rng.uniform(-10, 120)], np.float32)))
+        page = Page(width=W, height=H, segs=segs, blocks=blocks, source="ocr")
+        given = g if k % 4 else np.ascontiguousarray(g[: max(1, H * 2 // 3), : max(1, W * 2 // 3)])
+        out.append({"page": page_json_(page), "gray": base64.b64encode(given.tobytes()).decode(),
+                    "gray_w": int(given.shape[1]), "gray_h": int(given.shape[0]),
+                    "overlay": base64.b64encode(overlay(page, given).tobytes()).decode()})
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "output"))
@@ -254,6 +280,8 @@ def main():
         json.dump(synth_mark(rng, a.out), f, ensure_ascii=False)
     with open(os.path.join(a.out, "synth_pdf.json"), "w", encoding="utf-8") as f:
         json.dump([synth_pdf(rng, k) for k in (1, 3, 8)], f, ensure_ascii=False)
+    with open(os.path.join(a.out, "synth_overlay.json"), "w", encoding="utf-8") as f:
+        json.dump(synth_overlay(rng, 40), f, ensure_ascii=False)
     print("synthetic fixtures written to", a.out)
 
 
