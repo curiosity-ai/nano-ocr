@@ -5,53 +5,6 @@ using P = MynaOcr.Pdf.Pdfium;
 
 namespace MynaOcr;
 
-/// <summary>A word of <c>shrike.extract</c> (Python: a dict). Page points, y down; y0 / y1 are the font's loose box.</summary>
-public sealed class ShrikeWord
-{
-    /// <summary>The characters' text (each pdfium UTF-16 unit one character, as in Python; an unmapped 0 adds nothing).</summary>
-    public required string Text { get; set; }
-    public double X0 { get; set; }
-    public double Y0 { get; set; }
-    public double X1 { get; set; }
-    public double Y1 { get; set; }
-    /// <summary>Median loose box height, points.</summary>
-    public double Size { get; set; }
-    public (int R, int G, int B) Color { get; set; }
-    /// <summary>Per character (x0, x1).</summary>
-    public required List<(double X0, double X1)> Chars { get; set; }
-    public int Line { get; set; }
-    public bool Link { get; set; }
-    /// <summary>Set by <c>_finish_page</c>.</summary>
-    public bool Invisible { get; set; }
-    /// <summary>Set only on the pieces of a split word (null: the key is absent).</summary>
-    public bool? GlueLeft { get; set; }
-    /// <summary>Set only on the pieces of a split word (null: the key is absent).</summary>
-    public bool? GlueRight { get; set; }
-
-    /// <summary><c>dict(w)</c>: a shallow copy.</summary>
-    public ShrikeWord Clone() => (ShrikeWord)MemberwiseClone();
-}
-
-/// <summary>A candidate rule of <c>shrike.extract</c> (Python: a dict): a thin horizontal path or rect object.</summary>
-public sealed class ShrikeRule
-{
-    public double X0 { get; set; }
-    public double Y0 { get; set; }
-    public double X1 { get; set; }
-    public double Y1 { get; set; }
-    public double Thick { get; set; }
-    public (int R, int G, int B) Color { get; set; }
-    /// <summary>"path" (stroked) or "rect".</summary>
-    public required string Kind { get; set; }
-    public int Dash { get; set; }
-
-    /// <summary><c>dict(r)</c>.</summary>
-    public ShrikeRule Clone() => (ShrikeRule)MemberwiseClone();
-}
-
-/// <summary><c>extract_page</c>'s result.</summary>
-public sealed record ShrikePage(List<ShrikeWord> Words, List<ShrikeRule> Rules, (double W, double H) Wh, List<double[]> Images, int NVisibleChars);
-
 /// <summary>
 /// Python's <c>chars.shrike_raw</c> (<c>pdfpage._shrike_raw</c>): pdfium's per-character answers read by
 /// <see cref="PdfPage.LoadPage"/>, the page's link rectangles and its stroke walk, so the marks pass need not open the
@@ -271,7 +224,7 @@ public static class ShrikeExtract
     public static (List<ShrikeWord> Words, List<ShrikeRule> Rules, (double W, double H) Wh) Extract(PdfDocument pdf, int index)
     {
         ShrikePage p = ExtractPage(pdf, index);
-        return (p.Words, p.Rules, p.Wh);
+        return (p.Words, p.Rules, (p.Width, p.Height));
     }
 
     /// <summary><c>extract_page(pdf_path, index, raw)</c> from answers <see cref="PdfPage.LoadPage"/> kept (raw with
@@ -344,7 +297,7 @@ public static class ShrikeExtract
         rules = MergeSegments(rules);
         rules = DropLeaders(rules, words, W);
         words = SplitAtRuleEnds(words, rules);
-        return new ShrikePage(words, rules, (W, H), images, nVisible);
+        return new ShrikePage { Words = words, Rules = rules, Width = W, Height = H, Images = [.. images.Select(b => (b[0], b[1], b[2], b[3]))], NVisibleChars = nVisible };
     }
 
     private static int MinC((int R, int G, int B) c) => Math.Min(c.R, Math.Min(c.G, c.B));
@@ -515,8 +468,8 @@ public static class ShrikeExtract
                 p.Chars = ch.GetRange(a, b - a);
                 p.X0 = ch[a].X0;
                 p.X1 = ch[b - 1].X1;
-                p.GlueLeft = k > 0 || (w.GlueLeft ?? false);
-                p.GlueRight = k < bounds.Count - 2 || (w.GlueRight ?? false);
+                p.GlueLeft = k > 0 || w.GlueLeft;
+                p.GlueRight = k < bounds.Count - 2 || w.GlueRight;
                 out_.Add(p);
             }
         }

@@ -405,8 +405,8 @@ public class TextLayerTests
             d.Eq(p + ".line", e.GetProperty("line").GetInt32(), g.Line);
             d.Eq(p + ".link", e.GetProperty("link").GetBoolean(), g.Link);
             d.Eq(p + ".invisible", e.GetProperty("invisible").GetBoolean(), g.Invisible);
-            d.Eq(p + ".glue_left", e.TryGetProperty("glue_left", out JsonElement gl) ? gl.GetBoolean() : (bool?)null, g.GlueLeft);
-            d.Eq(p + ".glue_right", e.TryGetProperty("glue_right", out JsonElement gr) ? gr.GetBoolean() : (bool?)null, g.GlueRight);
+            d.Eq(p + ".glue_left", e.TryGetProperty("glue_left", out JsonElement gl) ? gl.GetBoolean() : false, g.GlueLeft);
+            d.Eq(p + ".glue_right", e.TryGetProperty("glue_right", out JsonElement gr) ? gr.GetBoolean() : false, g.GlueRight);
             JsonElement cs = e.GetProperty("chars");
             d.Eq(p + ".chars.len", cs.GetArrayLength(), g.Chars.Count);
             for (int k = 0; k < Math.Min(cs.GetArrayLength(), g.Chars.Count); k++)
@@ -433,12 +433,12 @@ public class TextLayerTests
             d.Eq(p + ".dash", e.GetProperty("dash").GetInt32(), g.Dash);
         }
 
-        d.F("wh.w", want.GetProperty("wh")[0].GetDouble(), got.Wh.W);
-        d.F("wh.h", want.GetProperty("wh")[1].GetDouble(), got.Wh.H);
+        d.F("wh.w", want.GetProperty("wh")[0].GetDouble(), got.Width);
+        d.F("wh.h", want.GetProperty("wh")[1].GetDouble(), got.Height);
         JsonElement im = want.GetProperty("images");
         d.Eq("images.len", im.GetArrayLength(), got.Images.Count);
         for (int i = 0; i < Math.Min(im.GetArrayLength(), got.Images.Count); i++)
-            for (int k = 0; k < 4; k++) d.F($"images[{i}][{k}]", im[i][k].GetDouble(), got.Images[i][k]);
+            for (int k = 0; k < 4; k++) d.F($"images[{i}][{k}]", im[i][k].GetDouble(), k switch { 0 => got.Images[i].X0, 1 => got.Images[i].Y0, 2 => got.Images[i].X1, _ => got.Images[i].Y1 });
         d.Eq("n_visible_chars", want.GetProperty("n_visible_chars").GetInt32(), got.NVisibleChars);
     }
 
