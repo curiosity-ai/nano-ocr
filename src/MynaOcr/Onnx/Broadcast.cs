@@ -268,6 +268,91 @@ internal static class Broadcast
         }
     }
 
+    /// <summary>
+    /// <see cref="RunPlan"/> for any number of inputs: the output walked as coalesced runs of <see cref="Inner"/>
+    /// elements, in each of which every input either advances by one or stays put (step 1 or 0).
+    /// </summary>
+    public sealed class RunPlanN
+    {
+        private readonly int[] _dims;
+        private readonly int[][] _strides;
+
+        public RunPlanN(int[] outShape, params int[][] inputShapes)
+        {
+            int[][] full = inputShapes.Select(s => Strides(s, outShape)).ToArray();
+            int k = full.Length;
+            var dims = new List<int>();
+            var strides = new List<int[]>();
+            for (int d = outShape.Length - 1; d >= 0; d--)
+            {
+                if (outShape[d] == 1)
+                {
+                    continue;
+                }
+
+                if (dims.Count > 0)
+                {
+                    int last = dims.Count - 1;
+                    bool ok = true;
+                    for (int j = 0; j < k && ok; j++)
+                    {
+                        int prev = strides[last][j];
+                        ok = (full[j][d] == 0 && prev == 0) || (prev != 0 && full[j][d] == prev * dims[last]);
+                    }
+
+                    if (ok)
+                    {
+                        dims[last] *= outShape[d];
+                        continue;
+                    }
+                }
+
+                dims.Add(outShape[d]);
+                strides.Add(full.Select(f => f[d]).ToArray());
+            }
+
+            if (dims.Count == 0)
+            {
+                dims.Add(Tensor.SizeOf(outShape) == 0 ? 0 : 1);
+                strides.Add(new int[k]);
+            }
+
+            _dims = [.. dims];
+            _strides = [.. strides];
+            Inner = _dims[0];
+            Steps = _strides[0].Select(st => st == 0 ? 0 : 1).ToArray();
+            Count = 1;
+            for (int i = 1; i < _dims.Length; i++)
+            {
+                Count *= _dims[i];
+            }
+        }
+
+        /// <summary>Number of runs.</summary>
+        public int Count { get; }
+
+        /// <summary>Length of every run.</summary>
+        public int Inner { get; }
+
+        /// <summary>Each input's step within a run (0 or 1).</summary>
+        public int[] Steps { get; }
+
+        /// <summary>The input offsets of run <paramref name="run"/> (its output offset is <c>run · Inner</c>).</summary>
+        public void Offsets(int run, Span<int> offsets)
+        {
+            offsets.Clear();
+            for (int i = 1; i < _dims.Length && run > 0; i++)
+            {
+                int c = run % _dims[i];
+                run /= _dims[i];
+                for (int j = 0; j < offsets.Length; j++)
+                {
+                    offsets[j] += c * _strides[i][j];
+                }
+            }
+        }
+    }
+
     /// <summary>One coalesced run of a two-input broadcast.</summary>
     public delegate void RunAction(int outOffset, int aOffset, int aStep, int bOffset, int bStep, int length);
 }

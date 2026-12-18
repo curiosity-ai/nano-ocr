@@ -64,7 +64,7 @@ public class ModelBenchTests
             {
                 session.Profile = new Dictionary<string, double>();
                 for (int i = 0; i < n; i++) Release(session.Run(feeds));
-                foreach (var (k, v) in session.Profile.Where(kv => !kv.Key.StartsWith('#')).OrderByDescending(kv => kv.Value).Take(8))
+                foreach (var (k, v) in session.Profile.Where(kv => !kv.Key.StartsWith('#')).OrderByDescending(kv => kv.Value).Take(int.TryParse(Environment.GetEnvironmentVariable("MYNA_BENCH_TOP"), out int top) ? top : 8))
                 {
                     lines.Add($"    {v / n,8:F3} ms  x{session.Profile["#" + k] / n,4:F0}  {k}");
                 }

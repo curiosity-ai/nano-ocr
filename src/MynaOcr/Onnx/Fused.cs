@@ -11,7 +11,35 @@ internal static partial class Operators
     {
         ["SoftmaxPeak"] = (n, x) => SoftmaxPeak(x[0]!),
         ["ConvSoftmaxPeak"] = (n, x) => ConvSoftmaxPeak(x[0]!, x[1]!, x.Count > 2 ? x[2] : null),
+        ["MatMulBias"] = (n, x) => [MatMulBias(x[0]!, x[1]!, x[2]!, n.Str(FusedActivation, "") == "Relu")],
+        ["GatherExpanded"] = (n, x) => [GatherExpanded(x[0]!, x[1]!, x[2]!, (int)n.Int("axis", 0))],
     };
+
+    /// <summary>
+    /// <c>MatMul(a, w) + bias</c>, then <c>max(·, 0)</c> when <paramref name="relu"/>: the product exactly as
+    /// <see cref="MatMul"/> computes it, then the bias and the activation in one pass over each row (each rounded once,
+    /// as the separate <c>Add</c> and <c>Relu</c> round them).
+    /// </summary>
+    internal static Tensor MatMulBias(Tensor a, Tensor w, Tensor bias, bool relu)
+    {
+        Tensor result = MatMul(a, w);
+        int n = w.Shape[1];
+        int rows = n == 0 ? 0 : result.Length / n;
+        float[] z = result.FloatArray, b = bias.FloatArray;
+        Core.Parallelism.For(rows, (long)rows * n / 4, (r0, r1) =>
+        {
+            for (int r = r0; r < r1; r++)
+            {
+                Span<float> row = z.AsSpan(r * n, n);
+                System.Numerics.Tensors.TensorPrimitives.Add(row, b.AsSpan(0, n), row);
+                if (relu)
+                {
+                    System.Numerics.Tensors.TensorPrimitives.Max(row, 0f, row);
+                }
+            }
+        });
+        return result;
+    }
 
     /// <summary>
     /// A 1×1 convolution <c>[B, K, T] → [B, C, T]</c> (the CTC head, C = 1678 classes) followed by

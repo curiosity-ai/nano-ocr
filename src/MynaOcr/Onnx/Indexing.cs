@@ -193,61 +193,47 @@ internal static partial class Operators
     internal static Tensor GatherElements(Tensor data, Tensor indices, int axis)
     {
         axis = Axis(axis, data.Rank);
-        int[] shape = (int[])indices.Shape.Clone();
-        Tensor result = Tensor.Create(data.Type, shape);
+        Tensor result = Tensor.Create(data.Type, (int[])indices.Shape.Clone());
         long[] idx = indices.Type == ElementType.Int64 ? indices.LongArray : indices.ToLongArray();
-        int[] dataStrides = Tensor.Strides(data.Shape);
-        int dim = data.Shape[axis];
-        int n = result.Length;
-        if (n == 0)
+        if (result.Length == 0)
         {
             return result;
         }
 
-        // Rows along the last axis of the indices: the offset of the rest is fixed within a row.
+        switch (data.Type)
+        {
+            case ElementType.Float: GatherElementsCore(data.FloatArray, data.Shape, idx, indices.Shape, result.FloatArray, axis); break;
+            case ElementType.Int64: GatherElementsCore(data.LongArray, data.Shape, idx, indices.Shape, result.LongArray, axis); break;
+            default: GatherElementsCore(data.BoolArray, data.Shape, idx, indices.Shape, result.BoolArray, axis); break;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The offset in data of each row's first element along the indices' last axis, the indexed axis counted as 0
+    /// (rows of the indices' last axis, so the rest of the coordinate is fixed within a row).
+    /// </summary>
+    private static int[] RowBases(int[] dataShape, int[] shape, int axis)
+    {
         int rank = shape.Length;
+        int[] dataStrides = Tensor.Strides(dataShape);
         int w = shape[^1];
-        int rows = n / w;
+        int rows = w == 0 ? 0 : Tensor.SizeOf(shape) / w;
+        var bases = new int[rows];
         var counter = new int[rank];
         for (int r = 0; r < rows; r++)
         {
-            int baseOffset = 0;
+            int b = 0;
             for (int d = 0; d < rank - 1; d++)
             {
                 if (d != axis)
                 {
-                    baseOffset += counter[d] * dataStrides[d];
+                    b += counter[d] * dataStrides[d];
                 }
             }
 
-            int start = r * w;
-            for (int i = 0; i < w; i++)
-            {
-                long j = idx[start + i];
-                if (j < 0)
-                {
-                    j += dim;
-                }
-
-                if ((ulong)j >= (ulong)dim)
-                {
-                    throw new IndexOutOfRangeException($"GatherElements index {idx[start + i]} is out of range for an axis of {dim}.");
-                }
-
-                int offset = baseOffset + ((int)j * dataStrides[axis]);
-                if (axis != rank - 1)
-                {
-                    offset += i * dataStrides[rank - 1];
-                }
-
-                switch (data.Type)
-                {
-                    case ElementType.Float: result.FloatArray[start + i] = data.FloatArray[offset]; break;
-                    case ElementType.Int64: result.LongArray[start + i] = data.LongArray[offset]; break;
-                    default: result.BoolArray[start + i] = data.BoolArray[offset]; break;
-                }
-            }
-
+            bases[r] = b;
             for (int d = rank - 2; d >= 0; d--)
             {
                 if (++counter[d] < shape[d])
@@ -259,6 +245,109 @@ internal static partial class Operators
             }
         }
 
+        return bases;
+    }
+
+    private static void GatherElementsCore<T>(T[] data, int[] dataShape, long[] idx, int[] shape, T[] dst, int axis)
+    {
+        int rank = shape.Length;
+        int dim = dataShape[axis];
+        int axisStride = Tensor.Strides(dataShape)[axis];
+        int lastStride = axis == rank - 1 ? 0 : 1;
+        int w = shape[^1];
+        int[] bases = RowBases(dataShape, shape, axis);
+        Core.Parallelism.For(bases.Length, (long)bases.Length * w / 4, (r0, r1) =>
+        {
+            for (int r = r0; r < r1; r++)
+            {
+                int start = r * w, b = bases[r];
+                for (int i = 0; i < w; i++)
+                {
+                    long j = idx[start + i];
+                    if (j < 0)
+                    {
+                        j += dim;
+                    }
+
+                    if ((ulong)j >= (ulong)dim)
+                    {
+                        throw new IndexOutOfRangeException($"GatherElements index {idx[start + i]} is out of range for an axis of {dim}.");
+                    }
+
+                    dst[start + i] = data[b + ((int)j * axisStride) + (i * lastStride)];
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// <c>GatherElements(data, Expand(index, shape), axis)</c> in one step. When the expanded index is constant along
+    /// every axis after <paramref name="axis"/> and <paramref name="data"/> matches the output on every axis but
+    /// <paramref name="axis"/>, each output row (the axes after <paramref name="axis"/>) is a copy of one data row;
+    /// otherwise the two operators run as written.
+    /// </summary>
+    internal static Tensor GatherExpanded(Tensor data, Tensor index, Tensor shapeTensor, int axis)
+    {
+        int[] shape = Broadcast.Shape(index.Shape, ToInts(shapeTensor));
+        int rank = shape.Length;
+        axis = Axis(axis, rank);
+        bool rows = data.Rank == rank;
+        for (int d = 0; d < rank && rows; d++)
+        {
+            int id = d - (rank - index.Rank);
+            rows = (d == axis || data.Shape[d] == shape[d]) && (d <= axis || id < 0 || index.Shape[id] == 1);
+        }
+
+        if (!rows)
+        {
+            Tensor expanded = Expand(index, shapeTensor);
+            Tensor gathered = GatherElements(data, expanded, axis);
+            expanded.Release();
+            return gathered;
+        }
+
+        int outer = 1, inner = 1;
+        for (int d = 0; d < axis; d++)
+        {
+            outer *= shape[d];
+        }
+
+        for (int d = axis + 1; d < rank; d++)
+        {
+            inner *= shape[d];
+        }
+
+        int n = shape[axis], dim = data.Shape[axis];
+        int[] head = shape[..(axis + 1)];
+        int[] indexHead = new int[axis + 1];
+        for (int d = 0; d <= axis; d++)
+        {
+            int id = d - (rank - index.Rank);
+            indexHead[d] = id < 0 ? 1 : index.Shape[id];
+        }
+
+        // Offsets of the index over [outer, n] (its axes after `axis` are all 1, so it is laid out as indexHead).
+        int[] at = Broadcast.Offsets(indexHead, head);
+        long[] idx = index.Type == ElementType.Int64 ? index.LongArray : index.ToLongArray();
+        Tensor result = Tensor.Create(data.Type, shape);
+        Core.Parallelism.For(outer * n, (long)outer * n * inner / 4, (r0, r1) =>
+        {
+            for (int r = r0; r < r1; r++)
+            {
+                long j = idx[at[r]];
+                if (j < 0)
+                {
+                    j += dim;
+                }
+
+                if ((ulong)j >= (ulong)dim)
+                {
+                    throw new IndexOutOfRangeException($"GatherElements index {idx[at[r]]} is out of range for an axis of {dim}.");
+                }
+
+                Copy(data, (int)((((long)(r / n) * dim) + j) * inner), result, r * inner, inner);
+            }
+        });
         return result;
     }
 
@@ -273,70 +362,76 @@ internal static partial class Operators
         Tensor result = Tensor.Create(data.Type, (int[])data.Shape.Clone());
         Copy(data, 0, result, 0, data.Length);
         long[] idx = indices.Type == ElementType.Int64 ? indices.LongArray : indices.ToLongArray();
-        int[] dataStrides = Tensor.Strides(data.Shape);
-        int[] shape = indices.Shape;
-        int rank = shape.Length;
-        int dim = data.Shape[axis];
-        int n = indices.Length;
-        var counter = new int[rank];
-        for (int i = 0; i < n; i++)
+        if (indices.Length == 0)
         {
-            long j = idx[i];
-            if (j < 0)
-            {
-                j += dim;
-            }
+            return result;
+        }
 
-            if ((ulong)j >= (ulong)dim)
-            {
-                throw new IndexOutOfRangeException($"ScatterElements index {idx[i]} is out of range for an axis of {dim}.");
-            }
-
-            int offset = 0;
-            for (int d = 0; d < rank; d++)
-            {
-                offset += (d == axis ? (int)j : counter[d]) * dataStrides[d];
-            }
-
-            switch (data.Type)
-            {
-                case ElementType.Float:
-                    {
-                        ref float z = ref result.FloatArray[offset];
-                        float u = updates.FloatArray[i];
-                        z = reduction switch { "add" => z + u, "mul" => z * u, "max" => MathF.Max(z, u), "min" => MathF.Min(z, u), _ => u };
-                        break;
-                    }
-
-                case ElementType.Int64:
-                    {
-                        ref long z = ref result.LongArray[offset];
-                        long u = updates.LongArray[i];
-                        z = reduction switch { "add" => z + u, "mul" => z * u, "max" => Math.Max(z, u), "min" => Math.Min(z, u), _ => u };
-                        break;
-                    }
-
-                default:
-                    {
-                        ref bool z = ref result.BoolArray[offset];
-                        bool u = updates.BoolArray[i];
-                        z = reduction switch { "add" or "max" => z || u, "mul" or "min" => z && u, _ => u };
-                        break;
-                    }
-            }
-
-            for (int d = rank - 1; d >= 0; d--)
-            {
-                if (++counter[d] < shape[d])
+        switch (data.Type)
+        {
+            case ElementType.Float:
+                ScatterElementsCore(result.FloatArray, data.Shape, idx, indices.Shape, updates.FloatArray, axis, reduction switch
                 {
-                    break;
-                }
-
-                counter[d] = 0;
-            }
+                    "add" => static (z, u) => z + u,
+                    "mul" => static (z, u) => z * u,
+                    "max" => static (z, u) => MathF.Max(z, u),
+                    "min" => static (z, u) => MathF.Min(z, u),
+                    _ => null,
+                });
+                break;
+            case ElementType.Int64:
+                ScatterElementsCore(result.LongArray, data.Shape, idx, indices.Shape, updates.LongArray, axis, reduction switch
+                {
+                    "add" => static (z, u) => z + u,
+                    "mul" => static (z, u) => z * u,
+                    "max" => static (z, u) => Math.Max(z, u),
+                    "min" => static (z, u) => Math.Min(z, u),
+                    _ => null,
+                });
+                break;
+            default:
+                ScatterElementsCore(result.BoolArray, data.Shape, idx, indices.Shape, updates.BoolArray, axis, reduction switch
+                {
+                    "add" or "max" => static (z, u) => z || u,
+                    "mul" or "min" => static (z, u) => z && u,
+                    _ => null,
+                });
+                break;
         }
 
         return result;
+    }
+
+    private static void ScatterElementsCore<T>(T[] dst, int[] dataShape, long[] idx, int[] shape, T[] updates, int axis, Func<T, T, T>? combine)
+    {
+        int rank = shape.Length;
+        int dim = dataShape[axis];
+        int axisStride = Tensor.Strides(dataShape)[axis];
+        int lastStride = axis == rank - 1 ? 0 : 1;
+        int w = shape[^1];
+        int[] bases = RowBases(dataShape, shape, axis);
+
+        // Sequential: two updates may land on one element, and their order is the result.
+        for (int r = 0; r < bases.Length; r++)
+        {
+            int start = r * w, b = bases[r];
+            for (int i = 0; i < w; i++)
+            {
+                long j = idx[start + i];
+                if (j < 0)
+                {
+                    j += dim;
+                }
+
+                if ((ulong)j >= (ulong)dim)
+                {
+                    throw new IndexOutOfRangeException($"ScatterElements index {idx[start + i]} is out of range for an axis of {dim}.");
+                }
+
+                ref T z = ref dst[b + ((int)j * axisStride) + (i * lastStride)];
+                z = combine is null ? updates[start + i] : combine(z, updates[start + i]);
+            }
+        }
     }
 
     /// <summary>

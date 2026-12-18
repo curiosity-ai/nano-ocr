@@ -130,8 +130,8 @@ internal static partial class Operators
             return result;
         }
 
-        // General case: accumulate through broadcast offsets.
-        int[] offsets = Broadcast.Offsets(keptShape, t.Shape);
+        // General case: walk the input as coalesced runs; within a run the output either advances with the
+        // input (a kept axis innermost: an element-wise accumulate) or stays put (a reduced axis: one reduction).
         if (op is ReduceOp.Max or ReduceOp.Min)
         {
             output.Fill(op == ReduceOp.Max ? float.NegativeInfinity : float.PositiveInfinity);
@@ -141,18 +141,37 @@ internal static partial class Operators
             output.Clear();
         }
 
-        ReadOnlySpan<float> data = t.Floats;
-        for (int i = 0; i < data.Length; i++)
+        var plan = new Broadcast.RunPlanN(t.Shape, keptShape);
+        int inner = plan.Inner;
+        bool along = plan.Steps[0] == 1;
+        float[] data = t.FloatArray, acc = result.FloatArray;
+        Span<int> off = stackalloc int[1];
+        for (int r = 0; r < plan.Count && t.Length > 0; r++)
         {
-            int o = offsets[i];
-            float v = data[i];
-            output[o] = op switch
+            plan.Offsets(r, off);
+            ReadOnlySpan<float> run = data.AsSpan(r * inner, inner);
+            if (along)
             {
-                ReduceOp.Max => MathF.Max(output[o], v),
-                ReduceOp.Min => MathF.Min(output[o], v),
-                ReduceOp.L2 => output[o] + (v * v),
-                _ => output[o] + v,
-            };
+                Span<float> dst = acc.AsSpan(off[0], inner);
+                switch (op)
+                {
+                    case ReduceOp.Max: TensorPrimitives.Max(dst, run, dst); break;
+                    case ReduceOp.Min: TensorPrimitives.Min(dst, run, dst); break;
+                    case ReduceOp.L2: TensorPrimitives.FusedMultiplyAdd(run, run, dst, dst); break;
+                    default: TensorPrimitives.Add(dst, run, dst); break;
+                }
+            }
+            else
+            {
+                ref float o = ref acc[off[0]];
+                o = op switch
+                {
+                    ReduceOp.Max => MathF.Max(o, TensorPrimitives.Max(run)),
+                    ReduceOp.Min => MathF.Min(o, TensorPrimitives.Min(run)),
+                    ReduceOp.L2 => o + TensorPrimitives.SumOfSquares(run),
+                    _ => o + TensorPrimitives.Sum(run),
+                };
+            }
         }
 
         if (op == ReduceOp.L2)

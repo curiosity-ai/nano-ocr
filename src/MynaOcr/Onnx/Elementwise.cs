@@ -229,48 +229,52 @@ internal static partial class Operators
     {
         int[] shape = Broadcast.Shape(cond.Shape, a.Shape, b.Shape);
         Tensor result = Tensor.Create(a.Type, shape);
-        int[] oc = Broadcast.Offsets(cond.Shape, shape);
-        int[] oa = Broadcast.Offsets(a.Shape, shape);
-        int[] ob = Broadcast.Offsets(b.Shape, shape);
-        bool[] c = cond.BoolArray;
-        int n = result.Length;
+        var plan = new Broadcast.RunPlanN(shape, cond.Shape, a.Shape, b.Shape);
         switch (a.Type)
         {
-            case ElementType.Float:
-                {
-                    float[] x = a.FloatArray, y = b.FloatArray, z = result.FloatArray;
-                    for (int i = 0; i < n; i++)
-                    {
-                        z[i] = c[oc[i]] ? x[oa[i]] : y[ob[i]];
-                    }
-
-                    break;
-                }
-
-            case ElementType.Int64:
-                {
-                    long[] x = a.LongArray, y = b.LongArray, z = result.LongArray;
-                    for (int i = 0; i < n; i++)
-                    {
-                        z[i] = c[oc[i]] ? x[oa[i]] : y[ob[i]];
-                    }
-
-                    break;
-                }
-
-            default:
-                {
-                    bool[] x = a.BoolArray, y = b.BoolArray, z = result.BoolArray;
-                    for (int i = 0; i < n; i++)
-                    {
-                        z[i] = c[oc[i]] ? x[oa[i]] : y[ob[i]];
-                    }
-
-                    break;
-                }
+            case ElementType.Float: WhereRuns(plan, cond.BoolArray, a.FloatArray, b.FloatArray, result.FloatArray); break;
+            case ElementType.Int64: WhereRuns(plan, cond.BoolArray, a.LongArray, b.LongArray, result.LongArray); break;
+            default: WhereRuns(plan, cond.BoolArray, a.BoolArray, b.BoolArray, result.BoolArray); break;
         }
 
         return result;
+    }
+
+    /// <summary><c>Where</c> by coalesced runs: a run whose condition is constant is a copy or a fill of one side.</summary>
+    private static void WhereRuns<T>(Broadcast.RunPlanN plan, bool[] c, T[] x, T[] y, T[] z)
+    {
+        int inner = plan.Inner, sc = plan.Steps[0], sx = plan.Steps[1], sy = plan.Steps[2];
+        Parallelism.For(plan.Count, (long)plan.Count * inner / 4, (r0, r1) =>
+        {
+            Span<int> off = stackalloc int[3];
+            for (int r = r0; r < r1; r++)
+            {
+                plan.Offsets(r, off);
+                Span<T> dst = z.AsSpan(r * inner, inner);
+                if (sc == 0)
+                {
+                    bool take = c[off[0]];
+                    T[] src = take ? x : y;
+                    int o = take ? off[1] : off[2];
+                    if ((take ? sx : sy) == 1)
+                    {
+                        src.AsSpan(o, inner).CopyTo(dst);
+                    }
+                    else
+                    {
+                        dst.Fill(src[o]);
+                    }
+
+                    continue;
+                }
+
+                int oc = off[0], ox = off[1], oy = off[2];
+                for (int i = 0; i < inner; i++)
+                {
+                    dst[i] = c[oc + i] ? x[ox + (i * sx)] : y[oy + (i * sy)];
+                }
+            }
+        });
     }
 
     internal static Tensor Unary(Tensor a, UnaryOp op)
