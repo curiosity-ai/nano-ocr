@@ -4,7 +4,7 @@ namespace MynaOcr.Onnx;
 
 internal static partial class Operators
 {
-    internal enum ReduceOp { Sum, Mean, Max }
+    internal enum ReduceOp { Sum, Mean, Max, Min, L2 }
 
     /// <summary>ONNX GlobalAveragePool: the mean of each <c>[n, c]</c> plane, as <c>[N, C, 1, …]</c>.</summary>
     internal static Tensor GlobalAveragePool(Tensor t)
@@ -69,17 +69,27 @@ internal static partial class Operators
         int count = outLen == 0 ? 0 : t.Length / outLen;
         if (t.Type == ElementType.Int64)
         {
-            Tensor ri = Tensor.Int64([.. outShape], clear: op != ReduceOp.Max);
-            if (op == ReduceOp.Max)
+            if (op == ReduceOp.L2)
             {
-                ri.Longs.Fill(long.MinValue);
+                throw new NotSupportedException("ReduceL2 on integers.");
+            }
+
+            Tensor ri = Tensor.Int64([.. outShape], clear: op is not (ReduceOp.Max or ReduceOp.Min));
+            if (op is ReduceOp.Max or ReduceOp.Min)
+            {
+                ri.Longs.Fill(op == ReduceOp.Max ? long.MinValue : long.MaxValue);
             }
 
             int[] oi = Broadcast.Offsets(keptShape, t.Shape);
             Span<long> src = t.Longs, dst = ri.Longs;
             for (int i = 0; i < src.Length; i++)
             {
-                dst[oi[i]] = op == ReduceOp.Max ? Math.Max(dst[oi[i]], src[i]) : dst[oi[i]] + src[i];
+                dst[oi[i]] = op switch
+                {
+                    ReduceOp.Max => Math.Max(dst[oi[i]], src[i]),
+                    ReduceOp.Min => Math.Min(dst[oi[i]], src[i]),
+                    _ => dst[oi[i]] + src[i],
+                };
             }
 
             if (op == ReduceOp.Mean)
@@ -110,7 +120,9 @@ internal static partial class Operators
                     dst[o] = op switch
                     {
                         ReduceOp.Max => count == 0 ? float.NegativeInfinity : TensorPrimitives.Max(row),
+                        ReduceOp.Min => count == 0 ? float.PositiveInfinity : TensorPrimitives.Min(row),
                         ReduceOp.Sum => TensorPrimitives.Sum(row),
+                        ReduceOp.L2 => MathF.Sqrt(TensorPrimitives.SumOfSquares(row)),
                         _ => TensorPrimitives.Sum(row) / count,
                     };
                 }
@@ -118,22 +130,53 @@ internal static partial class Operators
             return result;
         }
 
-        // General case: accumulate through broadcast offsets.
-        int[] offsets = Broadcast.Offsets(keptShape, t.Shape);
-        if (op == ReduceOp.Max)
+        // General case: walk the input as coalesced runs; within a run the output either advances with the
+        // input (a kept axis innermost: an element-wise accumulate) or stays put (a reduced axis: one reduction).
+        if (op is ReduceOp.Max or ReduceOp.Min)
         {
-            output.Fill(float.NegativeInfinity);
+            output.Fill(op == ReduceOp.Max ? float.NegativeInfinity : float.PositiveInfinity);
         }
         else
         {
             output.Clear();
         }
 
-        ReadOnlySpan<float> data = t.Floats;
-        for (int i = 0; i < data.Length; i++)
+        var plan = new Broadcast.RunPlanN(t.Shape, keptShape);
+        int inner = plan.Inner;
+        bool along = plan.Steps[0] == 1;
+        float[] data = t.FloatArray, acc = result.FloatArray;
+        Span<int> off = stackalloc int[1];
+        for (int r = 0; r < plan.Count && t.Length > 0; r++)
         {
-            int o = offsets[i];
-            output[o] = op == ReduceOp.Max ? MathF.Max(output[o], data[i]) : output[o] + data[i];
+            plan.Offsets(r, off);
+            ReadOnlySpan<float> run = data.AsSpan(r * inner, inner);
+            if (along)
+            {
+                Span<float> dst = acc.AsSpan(off[0], inner);
+                switch (op)
+                {
+                    case ReduceOp.Max: TensorPrimitives.Max(dst, run, dst); break;
+                    case ReduceOp.Min: TensorPrimitives.Min(dst, run, dst); break;
+                    case ReduceOp.L2: TensorPrimitives.FusedMultiplyAdd(run, run, dst, dst); break;
+                    default: TensorPrimitives.Add(dst, run, dst); break;
+                }
+            }
+            else
+            {
+                ref float o = ref acc[off[0]];
+                o = op switch
+                {
+                    ReduceOp.Max => MathF.Max(o, TensorPrimitives.Max(run)),
+                    ReduceOp.Min => MathF.Min(o, TensorPrimitives.Min(run)),
+                    ReduceOp.L2 => o + TensorPrimitives.SumOfSquares(run),
+                    _ => o + TensorPrimitives.Sum(run),
+                };
+            }
+        }
+
+        if (op == ReduceOp.L2)
+        {
+            TensorPrimitives.Sqrt(output, output);
         }
 
         if (op == ReduceOp.Mean && count > 0)

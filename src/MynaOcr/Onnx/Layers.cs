@@ -210,7 +210,7 @@ internal static partial class Operators
         {
             if (Act == Activation.Sigmoid)
             {
-                Parallelism.For(length, (long)length * 8, (s, e) => TensorPrimitives.Sigmoid(output.AsSpan(s, e - s), output.AsSpan(s, e - s)));
+                Parallelism.For(length, (long)length * 8, (s, e) => Activations.Logistic(output.AsSpan(s, e - s), output.AsSpan(s, e - s)));
             }
         }
     }

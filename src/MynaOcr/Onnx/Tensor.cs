@@ -111,6 +111,13 @@ public sealed class Tensor
         return checked((int)n);
     }
 
+    /// <summary>
+    /// Tests only: fill every newly rented tensor with garbage (NaN, <see cref="long.MinValue"/>, <see langword="true"/>)
+    /// instead of whatever the pool held, so a kernel that reads an element before writing it shows up as a parity
+    /// failure on the first run rather than as a dependence on the previous one.
+    /// </summary>
+    internal static bool PoisonForTests { get; set; }
+
     /// <summary>A new pooled float tensor; its contents are undefined unless <paramref name="clear"/>.</summary>
     public static Tensor Float(int[] shape, bool clear = false)
     {
@@ -119,6 +126,10 @@ public sealed class Tensor
         if (clear)
         {
             Array.Clear(array, 0, n);
+        }
+        else if (PoisonForTests)
+        {
+            array.AsSpan().Fill(float.NaN);
         }
 
         return new Tensor(shape, ElementType.Float, new Storage { Floats = array, References = 1 });
@@ -133,6 +144,10 @@ public sealed class Tensor
         {
             Array.Clear(array, 0, n);
         }
+        else if (PoisonForTests)
+        {
+            array.AsSpan().Fill(long.MinValue);
+        }
 
         return new Tensor(shape, ElementType.Int64, new Storage { Longs = array, References = 1 });
     }
@@ -145,6 +160,10 @@ public sealed class Tensor
         if (clear)
         {
             Array.Clear(array, 0, n);
+        }
+        else if (PoisonForTests)
+        {
+            array.AsSpan().Fill(true);
         }
 
         return new Tensor(shape, ElementType.Bool, new Storage { Bools = array, References = 1 });

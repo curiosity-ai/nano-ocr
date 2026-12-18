@@ -458,13 +458,39 @@ internal static partial class Operators
         int[] target = ToInts(shapeTensor);
         int[] shape = Broadcast.Shape(x.Shape, target);
         Tensor result = Tensor.Create(x.Type, shape);
-        int[] offsets = Broadcast.Offsets(x.Shape, shape);
-        for (int i = 0; i < result.Length; i++)
+        var plan = new Broadcast.RunPlanN(shape, x.Shape);
+        switch (x.Type)
         {
-            Copy(x, offsets[i], result, i, 1);
+            case ElementType.Float: ExpandRuns(plan, x.FloatArray, result.FloatArray); break;
+            case ElementType.Int64: ExpandRuns(plan, x.LongArray, result.LongArray); break;
+            default: ExpandRuns(plan, x.BoolArray, result.BoolArray); break;
         }
 
         return result;
+    }
+
+    /// <summary>Broadcast copy by coalesced runs: each run is a block copy (step 1) or a fill (step 0).</summary>
+    private static void ExpandRuns<T>(Broadcast.RunPlanN plan, T[] src, T[] dst)
+    {
+        int inner = plan.Inner;
+        bool copy = plan.Steps[0] == 1;
+        Core.Parallelism.For(plan.Count, (long)plan.Count * inner / 4, (r0, r1) =>
+        {
+            Span<int> off = stackalloc int[1];
+            for (int r = r0; r < r1; r++)
+            {
+                plan.Offsets(r, off);
+                Span<T> run = dst.AsSpan(r * inner, inner);
+                if (copy)
+                {
+                    src.AsSpan(off[0], inner).CopyTo(run);
+                }
+                else
+                {
+                    run.Fill(src[off[0]]);
+                }
+            }
+        });
     }
 
     internal static Tensor ConstantOfShape(OnnxNode node, Tensor shapeTensor)
