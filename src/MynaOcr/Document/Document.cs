@@ -87,6 +87,13 @@ public sealed class Page
     public object? ShrikeRaw { get; set; }
     /// <summary>Tight boxes (pixels) of the layer's math-font glyphs, for the marks filter.</summary>
     public object? MathBoxes { get; set; }
+
+    /// <summary>Not in Python: the page-type model's verdict on the upright page (<see cref="MynaOcrOptions.ClassifyPages"/>).</summary>
+    public Routing.PageTypePrediction? Type { get; set; }
+
+    /// <summary>Not in Python: the page image as it was read (PDF pages rendered), when
+    /// <see cref="MynaOcrOptions.KeepImages"/> is on.</summary>
+    public Imaging.GrayImage? Image { get; set; }
 }
 
 /// <summary>Box helpers (document.union and the numpy idioms around boxes).</summary>

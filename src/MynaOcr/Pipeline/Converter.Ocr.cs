@@ -320,6 +320,7 @@ public sealed partial class Converter
         t["orient_ms"] = Ms(t0);
         int H0 = gray.Height, W0 = gray.Width;
         if (k != 0) gray = PdfPage.Rot90(gray, k);
+        Routing.PageTypePrediction? type = ClassifyUpright(gray, t);
         t0 = Stopwatch.GetTimestamp();
         List<Seg> segs = OcrSegments(gray, lines: lines);
         t["ocr_ms"] = Ms(t0);
@@ -332,6 +333,18 @@ public sealed partial class Converter
 
         Page page = Finish(gray, segs, "ocr", t);
         if (k != 0) PipelineOps.TurnBack(page, k, W0, H0);
+        page.Type = type;
         return page;
+    }
+
+    /// <summary>Not in Python: the page-type model's verdict on an upright page when <see cref="MynaOcrOptions.ClassifyPages"/>
+    /// is on (timed as <c>type_ms</c>), else null.</summary>
+    private Routing.PageTypePrediction? ClassifyUpright(GrayImage upright, Dictionary<string, double> t)
+    {
+        if (PageType is null) return null;
+        long t0 = Stopwatch.GetTimestamp();
+        Routing.PageTypePrediction p = PageType.Predict(upright);
+        t["type_ms"] = Ms(t0);
+        return p;
     }
 }

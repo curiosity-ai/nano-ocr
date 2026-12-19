@@ -21,9 +21,11 @@ internal sealed class ReplayModels : ModelProvider
     /// <param name="document">The document's name under tests/fixtures/trace (e.g. "page_two_column").</param>
     /// <param name="modelDir">The folder paths are resolved against (any; file existence is answered from the trace
     /// plus the real model folder when present).</param>
-    public ReplayModels(string document, string? modelDir = null)
+    /// <param name="traceRoot">The recordings' folder under tests/fixtures ("trace"; "trace_nomath" for the Python run
+    /// without the formula models, tools/reference/trace_nomath.py).</param>
+    public ReplayModels(string document, string? modelDir = null, string traceRoot = "trace")
     {
-        _dir = TestData.RequireFixture(Path.Combine("trace", document));
+        _dir = TestData.RequireFixture(Path.Combine(traceRoot, document));
         _modelDir = modelDir ?? TestData.Models ?? "models";
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(_dir, "index.json")));
         foreach (JsonElement e in doc.RootElement.EnumerateArray())

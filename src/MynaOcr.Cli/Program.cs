@@ -4,6 +4,8 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using MynaOcr.Imaging;
+using MynaOcr.Markdown;
+using MynaOcr.Routing;
 
 namespace MynaOcr.Cli;
 
@@ -11,17 +13,23 @@ namespace MynaOcr.Cli;
 /// Port of <c>myna_ocr/cli.py</c> (<c>myna-ocr</c>): read PDFs and images; write HTML, JSON with boxes, overlay images
 /// and a searchable PDF.
 /// <code>
-/// myna-ocr INPUT [INPUT ...] --models DIR [--out DIR] [--json] [--html] [--overlay] [--pdf] [--pages N] [--threads 4] [--dpi 300]
+/// myna-ocr INPUT [INPUT ...] [--models DIR] [--out DIR] [--json] [--html] [--md] [--overlay] [--pdf] [--pages N] [--threads 4] [--dpi 300]
+/// myna-ocr classify INPUT [INPUT ...] [--models DIR] [--no-model]
 /// myna-ocr download [--models DIR]
 /// </code>
-/// With none of --json / --html / --overlay / --pdf given, all four are written: OUT/&lt;name&gt;.json,
-/// OUT/&lt;name&gt;.html, OUT/&lt;name&gt;.p&lt;k&gt;.png, OUT/&lt;name&gt;.searchable.pdf. Inputs that share a file name
+/// With none of --json / --html / --md / --overlay / --pdf given, all five are written: OUT/&lt;name&gt;.json,
+/// OUT/&lt;name&gt;.html, OUT/&lt;name&gt;.md, OUT/&lt;name&gt;.p&lt;k&gt;.png, OUT/&lt;name&gt;.searchable.pdf (the .md is not
+/// Python's; the other four are byte-identical to Python's CLI with the default options). Inputs that share a file name
 /// get a numeric suffix (&lt;name&gt;-2, ...). An input that cannot be read is reported and skipped; the exit code is then 1.
 /// </summary>
 internal static class Program
 {
     private const string Usage =
-        "usage: myna-ocr [-h] --models MODELS [--out OUT] [--json] [--html] [--overlay] [--pdf] [--pages PAGES] [--threads THREADS] [--dpi DPI] inputs [inputs ...]\n" +
+        "usage: myna-ocr [-h] [--models MODELS] [--out OUT] [--json] [--html] [--md] [--overlay] [--pdf] [--format {md,html,json}]\n" +
+        "                [--pages PAGES] [--threads THREADS] [--dpi DPI] [--no-math] [--keep-furniture] [--plain] [--merge-tables]\n" +
+        "                [--title-levels] [--no-doc-title] [--classify] [--sideways] inputs [inputs ...]\n" +
+        "       myna-ocr classify [--models DIR] [--no-model] [--pages N] [--threads N] inputs [inputs ...]\n" +
+        "       myna-ocr bench [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--sideways] inputs [inputs ...]\n" +
         "       myna-ocr download [--models DIR]";
 
     private const string Help = Usage + @"
@@ -33,16 +41,32 @@ positional arguments:
 
 options:
   -h, --help         show this help message and exit
-  --models MODELS    folder with the models (det.onnx, recognizer, ...)
+  --models MODELS    folder with the models (det.onnx, recognizer, ...); default: the models embedded in the
+                     MynaOCR.Models package (this tool carries them)
+  --model-dir DIR    the same as --models
   --out OUT          output folder (created if missing; default: the current folder)
   --json             write <name>.json: blocks, lines and words with boxes
   --html             write <name>.html: the reading-order HTML
+  --md               write <name>.md: PaddleOCR-style markdown (the same text as the HTML)
+  --format FMT       md, html or json: the same as --md, --html, --json (repeatable)
   --overlay          write <name>.p<k>.png: each page with its blocks and lines drawn
   --pdf              write <name>.searchable.pdf: page images with invisible text
   --pages PAGES      first N pages only (0: all)
   --threads THREADS  CPU threads (default 4)
   --dpi DPI          resolution of image inputs that declare none, for the point sizes in JSON and the searchable PDF
                      (default 200; PDFs always use their real size)
+
+options that are not Python's (all off by default unless stated):
+  --no-math          do not read formulas (the page as Python reads it without formdet / mathenc / mathdec / glyphtree)
+  --keep-furniture   keep page headers, footers and page numbers in the markdown
+  --plain            PaddleOCR's plain markdown: unstyled tables, captions as text
+  --merge-tables     rejoin tables split by a page break (markdown)
+  --title-levels     heading depths from the whole document (markdown)
+  --no-doc-title     do not take the opening heading for the document title (markdown)
+  --classify         classify each page (printed / table / handwritten / photo) and print the verdict
+  --sideways         read a large inked region the upright reading left empty again, turned a quarter turn
+
+classify: per page, the category a PageRouter routes on and the page-type model's probabilities.
 
 download: fetch the released model folder (Hugging Face greasebird/myna-ocr) into --models (default: myna_models).";
 
@@ -51,7 +75,9 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         public List<string> Inputs { get; } = [];
         public string? Models;
         public string Out = ".";
-        public bool Json, Html, Overlay, Pdf;
+        public bool Json, Html, Md, Overlay, Pdf;
+        public bool NoMath, KeepFurniture, Classify, Sideways;
+        public MarkdownOptions Markdown = MarkdownOptions.Default;
         public int Pages;
         public int Threads = 4;
         public double Dpi;
@@ -68,6 +94,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
     {
         if (args.Length > 0 && args[0] == "download") return Download(args[1..]);
         if (args.Length > 0 && args[0] == "bench") return Bench(args[1..]);
+        if (args.Length > 0 && args[0] == "classify") return ClassifyCommand(args[1..]);
         var a = new Options();
         for (int i = 0; i < args.Length; i++)
         {
@@ -82,7 +109,26 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--html": a.Html = true; break;
                 case "--overlay": a.Overlay = true; break;
                 case "--pdf": a.Pdf = true; break;
-                case "--models": a.Models = Next() ?? (string?)null; if (a.Models is null) return Error("argument --models: expected one argument"); break;
+                case "--md": a.Md = true; break;
+                case "--format":
+                    switch (Next())
+                    {
+                        case "md" or "markdown": a.Md = true; break;
+                        case "html": a.Html = true; break;
+                        case "json": a.Json = true; break;
+                        default: return Error("argument --format: expected md, html or json");
+                    }
+
+                    break;
+                case "--no-math": a.NoMath = true; break;
+                case "--keep-furniture": a.KeepFurniture = true; break;
+                case "--plain": a.Markdown = a.Markdown with { Pretty = false }; break;
+                case "--merge-tables": a.Markdown = a.Markdown with { MergeTables = true }; break;
+                case "--title-levels": a.Markdown = a.Markdown with { TitleLevels = true }; break;
+                case "--no-doc-title": a.Markdown = a.Markdown with { DocTitle = false }; break;
+                case "--classify": a.Classify = true; break;
+                case "--sideways": a.Sideways = true; break;
+                case "--models" or "--model-dir": a.Models = Next() ?? (string?)null; if (a.Models is null) return Error($"argument {s}: expected one argument"); break;
                 case "--out": a.Out = Next() ?? ""; if (a.Out.Length == 0) return Error("argument --out: expected one argument"); break;
                 case "--pages":
                     if (!int.TryParse(Next(), NumberStyles.Integer, CultureInfo.InvariantCulture, out a.Pages)) return Error("argument --pages: invalid int value");
@@ -100,12 +146,24 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
             }
         }
 
-        if (a.Models is null) return Error("the following arguments are required: --models");
         if (a.Inputs.Count == 0) return Error("the following arguments are required: inputs");
         if (a.Pages < 0 || a.Dpi < 0 || a.Threads < 1) return Error("--pages and --dpi must be >= 0 and --threads >= 1");
-        if (!File.Exists(Path.Combine(a.Models, "det.onnx"))) return Error($"--models {a.Models}: not a model folder (no det.onnx)");
-        if (!(a.Json || a.Html || a.Overlay || a.Pdf)) a.Json = a.Html = a.Overlay = a.Pdf = true;
-        var conv = new Converter(a.Models, a.Threads);
+        if (a.Models is not null && !File.Exists(Path.Combine(a.Models, "det.onnx"))) return Error($"--models {a.Models}: not a model folder (no det.onnx)");
+        if (!(a.Json || a.Html || a.Md || a.Overlay || a.Pdf)) a.Json = a.Html = a.Md = a.Overlay = a.Pdf = true;
+        MynaOCR ocr;
+        try
+        {
+            ocr = new MynaOCR(new MynaOcrOptions
+            {
+                ModelDir = a.Models, Threads = a.Threads, Math = !a.NoMath, ClassifyPages = a.Classify, SidewaysFallback = a.Sideways,
+                Markdown = a.Markdown, KeepFurniture = a.KeepFurniture,
+            });
+        }
+        catch (InvalidOperationException e)
+        {
+            return Error(e.Message);
+        }
+
         Directory.CreateDirectory(a.Out);
         int failed = 0;
         var used = new Dictionary<string, int>();
@@ -118,7 +176,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
             try
             {
                 long t0 = Stopwatch.GetTimestamp();
-                n = ConvertOne(conv, path, a, name);
+                n = ConvertOne(ocr, path, a, name);
                 Console.Error.WriteLine($"{path}: {n} pages -> {a.Out} ({Stopwatch.GetElapsedTime(t0).TotalSeconds:F1} s)");
             }
             catch (Exception e) when (e is not OutOfMemoryException)
@@ -134,14 +192,23 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
     }
 
     /// <summary><c>_convert_one</c>: convert one input and write its outputs as OUT/&lt;name&gt;.*; returns the number of pages.</summary>
-    private static int ConvertOne(Converter conv, string path, Options a, string name)
+    private static int ConvertOne(MynaOCR ocr, string path, Options a, string name)
     {
-        List<Page> pages = [.. conv.Convert(path, a.Pages).Select(p => p.Page)];
+        List<OcrPage> ocrPages = [.. ocr.Convert(path, a.Pages)];
+        List<Page> pages = [.. ocrPages.Select(p => p.Page)];
         foreach (Page p in pages)   // an image that declares no resolution: --dpi
             if (p.Dpi == 0 && a.Dpi != 0) p.Dpi = a.Dpi;
+        if (a.Classify)
+            foreach (OcrPage p in ocrPages)
+            {
+                PageClassification c = PageClassifier.Classify(p);
+                Console.Error.WriteLine($"{path}: page {p.Index + 1}: {c.Category} ({c.Reason})");
+            }
+
         var utf8 = new UTF8Encoding(false);
         if (a.Json) File.WriteAllText(Path.Combine(a.Out, $"{name}.json"), Export.DocumentJson(path, pages), utf8);
         if (a.Html) File.WriteAllText(Path.Combine(a.Out, $"{name}.html"), Export.DocumentHtml(pages), utf8);
+        if (a.Md) File.WriteAllText(Path.Combine(a.Out, $"{name}.md"), MynaOCR.MarkdownText(ocrPages) + "\n", utf8);
         if (a.Overlay || a.Pdf)
         {
             foreach (string old in Directory.EnumerateFiles(a.Out, $"{name}.p*.png"))   // overlays of an earlier run with more pages
@@ -198,30 +265,88 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         foreach (GrayImage g in n > 0 ? frames.Take(n) : frames) yield return g;
     }
 
+    // ----------------------------------------------------------------- classify
+
+    /// <summary>
+    /// <c>myna-ocr classify FILES [--models DIR] [--no-model] [--pages N] [--threads N]</c>: each page's
+    /// <see cref="PageCategory"/> and the signals behind it, one tab-separated line per page (NanoOCR's <c>classify</c>).
+    /// </summary>
+    private static int ClassifyCommand(string[] args)
+    {
+        string? models = null;
+        int threads = 4, pages = 0;
+        bool model = true;
+        var files = new List<string>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--models" or "--model-dir": models = args[++i]; break;
+                case "--threads": threads = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--pages": pages = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--no-model": model = false; break;
+                default:
+                    if (args[i].StartsWith("--", StringComparison.Ordinal)) return Error($"classify: unrecognized arguments: {args[i]}");
+                    files.Add(args[i]);
+                    break;
+            }
+        }
+
+        if (files.Count == 0) return Error("classify: inputs are required");
+        var ocr = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, ClassifyPages = model });
+        Console.WriteLine("file\tpage\tcategory\tp_printed\tp_table\tp_handwritten\tp_photo\tconfidence\tunread\ttables\ttable_count\tline_height\twide\treason");
+        int failed = 0;
+        foreach (string f in files)
+        {
+            try
+            {
+                foreach (OcrPage r in ocr.Convert(f, pages))
+                {
+                    PageClassification c = PageClassifier.Classify(r);
+                    PageSignals s = c.Signals;
+                    string p = s.Type is { } t ? string.Join("\t", t.Probabilities.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture))) : "\t\t\t";
+                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"{f}\t{r.Index + 1}\t{c.Category}\t{p}\t{s.Confidence:0.000}\t{s.LowConfidenceShare:0.000}\t{s.TableShare:0.000}\t{s.Tables}\t{s.LineHeight:0.0000}\t{s.WideLineShare:0.000}\t{c.Reason}"));
+                }
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                failed++;
+                Console.Error.WriteLine($"{f}: {e.Message}");
+            }
+        }
+
+        return failed > 0 ? 1 : 0;
+    }
+
     // ----------------------------------------------------------------- bench
 
     /// <summary>
-    /// <c>myna-ocr bench FILES --models DIR [--threads N] [--runs R]</c>: one untimed pass over the files (JIT, pools),
+    /// <c>myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--sideways]</c>: one untimed pass over the files (JIT, pools),
     /// then R timed passes; per file the best wall time, and the stage timings (page.timings) summed over the last pass.
     /// </summary>
     private static int Bench(string[] args)
     {
         string? models = null;
         int threads = 1, runs = 3;
+        bool math = true, classify = false, sideways = false;
         var files = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
-                case "--models": models = args[++i]; break;
+                case "--models" or "--model-dir": models = args[++i]; break;
                 case "--threads": threads = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--runs": runs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--no-math": math = false; break;
+                case "--classify": classify = true; break;
+                case "--sideways": sideways = true; break;
                 default: files.Add(args[i]); break;
             }
         }
 
-        if (models is null || files.Count == 0) return Error("bench: FILES and --models are required");
-        var conv = new Converter(models, threads);
+        if (files.Count == 0) return Error("bench: FILES are required");
+        var conv = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, Math = math, ClassifyPages = classify, SidewaysFallback = sideways }).Converter;
         foreach (string f in files) foreach (var _ in conv.Convert(f)) { }
         var best = files.ToDictionary(f => f, _ => double.MaxValue);
         var stages = new SortedDictionary<string, double>(StringComparer.Ordinal);

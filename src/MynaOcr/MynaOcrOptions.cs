@@ -1,0 +1,72 @@
+using MynaOcr.Markdown;
+using MynaOcr.Onnx;
+
+namespace MynaOcr;
+
+/// <summary>
+/// Settings of a <see cref="MynaOCR"/> (and of a <see cref="Converter"/> built from them). Configuration is code: the
+/// library reads no environment variables. Every default reproduces the Python pipeline (<c>myna_ocr</c> 1.0.0) with
+/// the released model folder; the switches that are not Python's are off by default unless stated.
+/// </summary>
+public sealed class MynaOcrOptions
+{
+    /// <summary>
+    /// The model folder (the released <c>greasebird/myna-ocr</c> files, as <c>myna-ocr download</c> writes them). Null:
+    /// the models embedded in the <c>MynaOCR.Models</c> package when it is referenced (extracted once to
+    /// <see cref="ModelCacheDir"/>), otherwise an error that says how to get them.
+    /// </summary>
+    public string? ModelDir { get; set; }
+
+    /// <summary>Where the embedded models are extracted (null: <c>%LOCALAPPDATA%/MynaOCR/models</c>, or the temp
+    /// folder when there is none).</summary>
+    public string? ModelCacheDir { get; set; }
+
+    /// <summary>Threads the model kernels use per page (0: every core).</summary>
+    public int Threads { get; set; } = Environment.ProcessorCount;
+
+    /// <summary>
+    /// Read formulas (default on, Python's behaviour): MathV1 formula detection and reading on scans and image areas (with
+    /// the display proposer and the inline pass after layout) and GlyphTree on the PDF text layer. Off, the formula models
+    /// are not loaded and the page is read exactly as the Python pipeline reads it with <c>formdet.onnx</c>,
+    /// <c>mathenc.onnx</c>, <c>mathdec.onnx</c> and <c>glyphtree_mt.onnx</c> absent from the model folder: formulas come
+    /// out as the recognizer's plain text.
+    /// </summary>
+    public bool Math { get; set; } = true;
+
+    /// <summary>
+    /// Classify each page as printed / table / handwritten / photo with NanoOCR's page-type model
+    /// (<see cref="Routing.PageTypeModel"/>, on the upright page) and keep the verdict on <see cref="Page.Type"/>, for
+    /// <see cref="Routing.PageClassifier"/>. Off by default, so
+    /// plain OCR pays nothing for it. <see cref="Routing.PageRouter{TOutput}"/> routes on it.
+    /// </summary>
+    public bool ClassifyPages { get; set; }
+
+    /// <summary>
+    /// Keep each page's image (a PDF page as rendered, an image frame as read) on <see cref="Page.Image"/>, for a
+    /// <see cref="Routing.PageRouter{TOutput}"/> route that sends the page to another engine.
+    /// </summary>
+    public bool KeepImages { get; set; }
+
+    /// <summary>
+    /// When a page read upright leaves a large inked region with few or no lines (a table or figure printed at 90°
+    /// beside upright text), read that region again turned a quarter turn and add its lines .
+    /// Off by default: see the README's validation figures for why.
+    /// </summary>
+    public bool SidewaysFallback { get; set; }
+
+    /// <summary>The markdown flavour and the document-level passes (title, heading levels, tables across pages).</summary>
+    public MarkdownOptions Markdown { get; set; } = MarkdownOptions.Default;
+
+    /// <summary>Keep page headers, footers and page numbers (<c>page_furniture</c>) in the markdown (NanoOCR's
+    /// <c>--keep-furniture</c>). The HTML and JSON always keep them, as in Python.</summary>
+    public bool KeepFurniture { get; set; }
+
+    /// <summary>Resolution assumed for an image that declares none (0: unknown, 200 for point sizes, as in Python).</summary>
+    public double Dpi { get; set; }
+
+    /// <summary>Where models come from (null: this library's ONNX interpreter over <see cref="ModelDir"/>).</summary>
+    public ModelProvider? Provider { get; set; }
+
+    /// <summary>A shallow copy.</summary>
+    public MynaOcrOptions Clone() => (MynaOcrOptions)MemberwiseClone();
+}

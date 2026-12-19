@@ -66,10 +66,10 @@ public sealed class PipelineParityTests
         Assert.True(diffs.Count == 0, string.Join("\n", diffs.Take(30)));
     }
 
-    private static List<string> Compare(string doc, Converter conv, double confTolerance = 0)
+    internal static List<string> Compare(string doc, Converter conv, double confTolerance = 0, string traceRoot = "trace")
     {
         string path = DocumentPath(doc);
-        using JsonDocument want = JsonDocument.Parse(File.ReadAllText(TestData.RequireFixture(Path.Combine("trace", doc, "pages.json"))));
+        using JsonDocument want = JsonDocument.Parse(File.ReadAllText(TestData.RequireFixture(Path.Combine(traceRoot, doc, "pages.json"))));
         var pages = conv.Convert(path).ToList();
         var diffs = new List<string>();
         var wp = want.RootElement.EnumerateArray().ToList();

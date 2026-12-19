@@ -31,13 +31,31 @@ public sealed partial class Converter
     private InlineState? _inl;                   // self._inl
     private bool _mirrored;                      // self._mirrored
     private (double W, double H) _pageSize;      // pdfpage.PAGE_SIZES for the page just loaded
+    private GrayImage? _lastImage;               // the PDF page just rendered (MynaOcrOptions.KeepImages)
 
     /// <summary><c>Converter(models, threads)</c>. <paramref name="provider"/>: where models come from (null: this
     /// library's ONNX interpreter); <paramref name="threads"/>: kernel threads per page (0: all cores).</summary>
     public Converter(string models, int threads = 1, ModelProvider? provider = null)
+        : this(models, new MynaOcrOptions { Threads = threads, Provider = provider })
     {
-        _models = provider ?? new ModelProvider();
-        _threads = threads;
+    }
+
+    /// <summary>A converter with <paramref name="options"/> (the model folder from <see cref="MynaOcrOptions.ModelDir"/>,
+    /// else the <c>MynaOCR.Models</c> package; see <see cref="ModelLocator"/>).</summary>
+    public Converter(MynaOcrOptions options)
+        : this(ModelLocator.Resolve(options), options)
+    {
+    }
+
+    /// <summary>A converter over the model folder <paramref name="models"/> with <paramref name="options"/> (its
+    /// <see cref="MynaOcrOptions.ModelDir"/> is ignored).</summary>
+    public Converter(string models, MynaOcrOptions options)
+    {
+        Options = options;
+        ModelDir = models;
+        _models = options.Provider ?? new ModelProvider();
+        _threads = options.Threads;
+        bool math = options.Math;
         string M(string f) => Path.Combine(models, f);
         if (File.Exists(M("inl_gate.npz"))) InlGate = MathRules.InlGate.Load(M("inl_gate.npz"));
         Det = new Detector(M("det.onnx"), _models);
@@ -53,12 +71,23 @@ public sealed partial class Converter
         if (_models.ModelExists(M("wordgraph.onnx"))) Structure = new Structure(_models, M("wordgraph.onnx"), Tables);
         if (Structure is not null && _models.ModelExists(M("wordgraph_zh.onnx"))) StructureZh = new Structure(_models, M("wordgraph_zh.onnx"), Tables);
         if (_models.Exists(M("wordgraph_zhtab.onnx"))) StructureZhTab = new Structure(_models, M("wordgraph_zhtab.onnx"), Tables);
-        if (_models.ModelExists(M("glyphtree.onnx"))) Math = new MathReader(_models, M("glyphtree.onnx"), M("glyphtree.json"));
+        // Options.Math off: the formula models are not loaded, which is the Python pipeline with them absent
+        if (math && _models.ModelExists(M("glyphtree.onnx"))) Math = new MathReader(_models, M("glyphtree.onnx"), M("glyphtree.json"));
         // mathscan (mathdet.onnx) is not in the released folder: not ported
-        if (new[] { "formdet.onnx", "mathenc.onnx", "mathdec.onnx" }.All(f => _models.Exists(M(f))) && File.Exists(M("mathv1.json")))
+        if (math && new[] { "formdet.onnx", "mathenc.onnx", "mathdec.onnx" }.All(f => _models.Exists(M(f))) && File.Exists(M("mathv1.json")))
             MathV1 = new MathV1(_models, models);
+        if (options.ClassifyPages) PageType = Routing.PageTypeModel.Load(_models, models);
         if (File.Exists(M("shrike.json"))) Marks = ShrikeDetect.LoadModel(M("shrike.json"));
     }
+
+    /// <summary>The options this converter was built with.</summary>
+    public MynaOcrOptions Options { get; }
+
+    /// <summary>The model folder in use.</summary>
+    public string ModelDir { get; }
+
+    /// <summary>NanoOCR's page-type model, when <see cref="MynaOcrOptions.ClassifyPages"/> is on.</summary>
+    public Routing.PageTypeModel? PageType { get; }
 
     public Detector Det { get; }
     public RoutedRecognizer? Routed { get; }
@@ -100,6 +129,7 @@ public sealed partial class Converter
             {
                 page = PageFromImage(frames[i]);
                 page.Dpi = dpi;
+                if (Options.KeepImages) page.Image = frames[i];
                 if (Marks is not null) RunMarks(path, i, page, null);
             }
 
@@ -126,6 +156,8 @@ public sealed partial class Converter
                 using (Parallelism.Use(_threads > 0 ? _threads : Environment.ProcessorCount))
                 {
                     page = PageFromPdf(pdf, i);
+                    if (Options.KeepImages) page.Image = _lastImage;
+                    _lastImage = null;
                     var (wPt, hPt) = _pageSize;
                     page.Dpi = 72.0 * System.Math.Max(page.Width, page.Height) / System.Math.Max(System.Math.Max(wPt, hPt), 1e-6);
                     if (Marks is not null) RunMarks(path, i, page, pdf);
@@ -150,6 +182,7 @@ public sealed partial class Converter
         using var _ = Parallelism.Use(_threads > 0 ? _threads : Environment.ProcessorCount);
         Page page = PageFromImage(gray);
         page.Dpi = dpi;
+        if (Options.KeepImages) page.Image = gray;
         return page;
     }
 

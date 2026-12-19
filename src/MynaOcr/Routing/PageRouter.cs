@@ -1,0 +1,154 @@
+using System.Runtime.CompilerServices;
+using MynaOcr.Imaging;
+
+namespace MynaOcr.Routing;
+
+// Ported from NanoOCR (curiosity-ai/nano-ocr, Apache-2.0): src/NanoOcr/Routing/PageRouter.cs.
+
+/// <summary>A page on its way to a recognizer: Myna's reading (with the page image when
+/// <see cref="MynaOcrOptions.KeepImages"/> is on) and its category.</summary>
+/// <param name="Ocr">Myna's result for the page.</param>
+/// <param name="Classification">The page's category and the signals behind it.</param>
+public sealed record RoutedPage(OcrPage Ocr, PageClassification Classification)
+{
+    /// <summary>The input file (empty for in-memory input).</summary>
+    public string InputPath => Ocr.InputPath;
+
+    /// <summary>Zero-based page (or frame) index in the input.</summary>
+    public int PageIndex => Ocr.Index;
+
+    /// <summary>The page's category.</summary>
+    public PageCategory Category => Classification.Category;
+
+    /// <summary>The page image as it was read, when <see cref="MynaOcrOptions.KeepImages"/> is on.</summary>
+    public GrayImage? Image => Ocr.Page.Image;
+}
+
+/// <summary>A routed page and what its recognizer returned.</summary>
+/// <typeparam name="TOutput">The recognizers' common output type.</typeparam>
+/// <param name="Page">The page, its reading and its category.</param>
+/// <param name="Route">The route taken: the index of the matching <c>When</c>, in the order they were added, or -1 for the fallback.</param>
+/// <param name="Output">The recognizer's output.</param>
+public sealed record RoutedResult<TOutput>(RoutedPage Page, int Route, TOutput Output)
+{
+    /// <summary>Whether no route matched and the fallback ran.</summary>
+    public bool UsedFallback => Route < 0;
+}
+
+/// <summary>
+/// Reads each page with Myna, classifies it (<see cref="PageClassifier"/> by default), and hands it to the recognizer
+/// registered for its category — Myna's own reading for printed text, say, and a heavier engine (PaddleOCR-VL) for
+/// handwriting and tables — falling back to a default for anything else.
+/// </summary>
+/// <remarks>
+/// <code>
+/// var myna = new MynaOCR(new MynaOcrOptions { ClassifyPages = true, KeepImages = true });
+/// var router = new PageRouter&lt;string&gt;(myna)
+///     .When(PageCategory.PrintedText, page => page.Ocr.Markdown)
+///     .When(PageCategory.TableOrComplex, page => paddle.Parse(page.Image!).ToMarkdown())
+///     .When(PageCategory.Handwritten, page => paddle.Parse(page.Image!).ToMarkdown())
+///     .Otherwise(page => page.Ocr.Markdown);
+/// foreach (RoutedResult&lt;string&gt; r in router.Route("scan.pdf")) { … }
+/// </code>
+/// Routes are tried in the order they were added and the first match runs. Without
+/// <see cref="Otherwise(Func{RoutedPage, TOutput})"/>, a page no route takes throws. The router adds no threads of its own.
+/// </remarks>
+/// <typeparam name="TOutput">The recognizers' common output type.</typeparam>
+public sealed class PageRouter<TOutput>
+{
+    private readonly MynaOCR _ocr;
+    private readonly Func<OcrPage, PageClassification> _classify;
+    private readonly List<(Func<PageClassification, bool> Match, Func<RoutedPage, CancellationToken, ValueTask<TOutput>> Run)> _routes = [];
+    private Func<RoutedPage, CancellationToken, ValueTask<TOutput>>? _fallback;
+
+    /// <summary>A router classifying with <see cref="PageClassifier"/> and the given thresholds. With
+    /// <see cref="MynaOcrOptions.ClassifyPages"/> on, pages are classified by the page-type model.</summary>
+    public PageRouter(MynaOCR ocr, PageClassifierOptions? options = null)
+        : this(ocr, r => PageClassifier.Classify(r, options))
+    {
+    }
+
+    /// <summary>A router with a classifier of your own.</summary>
+    public PageRouter(MynaOCR ocr, Func<OcrPage, PageClassification> classify)
+    {
+        _ocr = ocr;
+        _classify = classify;
+    }
+
+    /// <summary>Sends pages of <paramref name="category"/> to <paramref name="recognizer"/>.</summary>
+    public PageRouter<TOutput> When(PageCategory category, Func<RoutedPage, TOutput> recognizer) =>
+        When(c => c.Category == category, recognizer);
+
+    /// <summary>Sends pages of <paramref name="category"/> to an asynchronous <paramref name="recognizer"/>.</summary>
+    public PageRouter<TOutput> When(PageCategory category, Func<RoutedPage, CancellationToken, ValueTask<TOutput>> recognizer) =>
+        When(c => c.Category == category, recognizer);
+
+    /// <summary>Sends pages whose classification matches <paramref name="match"/> to <paramref name="recognizer"/>.</summary>
+    public PageRouter<TOutput> When(Func<PageClassification, bool> match, Func<RoutedPage, TOutput> recognizer) =>
+        When(match, Sync(recognizer));
+
+    /// <summary>Sends pages whose classification matches <paramref name="match"/> to an asynchronous <paramref name="recognizer"/>.</summary>
+    public PageRouter<TOutput> When(Func<PageClassification, bool> match, Func<RoutedPage, CancellationToken, ValueTask<TOutput>> recognizer)
+    {
+        ArgumentNullException.ThrowIfNull(match);
+        ArgumentNullException.ThrowIfNull(recognizer);
+        _routes.Add((match, recognizer));
+        return this;
+    }
+
+    /// <summary>The recognizer for pages no route takes.</summary>
+    public PageRouter<TOutput> Otherwise(Func<RoutedPage, TOutput> fallback) => Otherwise(Sync(fallback));
+
+    /// <summary>The asynchronous recognizer for pages no route takes.</summary>
+    public PageRouter<TOutput> Otherwise(Func<RoutedPage, CancellationToken, ValueTask<TOutput>> fallback)
+    {
+        ArgumentNullException.ThrowIfNull(fallback);
+        _fallback = fallback;
+        return this;
+    }
+
+    /// <summary>Classifies a page without recognizing it.</summary>
+    public PageClassification Classify(OcrPage result) => _classify(result);
+
+    /// <summary>Routes every page of a file (PDF or image).</summary>
+    public IEnumerable<RoutedResult<TOutput>> Route(string input, int maxPages = 0)
+    {
+        foreach (OcrPage r in _ocr.Convert(input, maxPages)) yield return Wait(Run(r, CancellationToken.None));
+    }
+
+    /// <summary>Routes an in-memory grayscale page.</summary>
+    public RoutedResult<TOutput> Route(GrayImage image, double dpi = 0) => Wait(Run(_ocr.ConvertImage(image, dpi), CancellationToken.None));
+
+    /// <summary>Routes every page of a file, awaiting asynchronous recognizers (Myna's reading runs on the calling thread
+    /// between them).</summary>
+    public async IAsyncEnumerable<RoutedResult<TOutput>> RouteAsync(string input, int maxPages = 0,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        foreach (OcrPage r in _ocr.Convert(input, maxPages))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return await Run(r, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<RoutedResult<TOutput>> Run(OcrPage result, CancellationToken ct)
+    {
+        var page = new RoutedPage(result, _classify(result));
+        for (int i = 0; i < _routes.Count; i++)
+            if (_routes[i].Match(page.Classification))
+                return new(page, i, await _routes[i].Run(page, ct).ConfigureAwait(false));
+        if (_fallback is null)
+            throw new InvalidOperationException(
+                $"No route for {page.InputPath} page {page.PageIndex + 1} ({page.Category}: {page.Classification.Reason}) and no fallback; add Otherwise(…).");
+        return new(page, -1, await _fallback(page, ct).ConfigureAwait(false));
+    }
+
+    private static Func<RoutedPage, CancellationToken, ValueTask<TOutput>> Sync(Func<RoutedPage, TOutput> f)
+    {
+        ArgumentNullException.ThrowIfNull(f);
+        return (p, _) => ValueTask.FromResult(f(p));
+    }
+
+    private static RoutedResult<TOutput> Wait(ValueTask<RoutedResult<TOutput>> task) =>
+        task.IsCompletedSuccessfully ? task.Result : task.AsTask().GetAwaiter().GetResult();
+}

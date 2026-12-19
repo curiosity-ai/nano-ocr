@@ -23,6 +23,7 @@ public sealed partial class Converter
         _pageSize = pg.PageSize;
         t["load_ms"] = Ms(t0);
         GrayImage gray = pg.Gray;
+        _lastImage = gray;
         Chars ch = pg.Chars;
         if (ch.Font.Count > 0) LayerFixes.CmexDelimiters(ch);
         foreach (int i in LayerFixes.OverlayDups(ch)) ch.Invisible[i] = true;
@@ -51,6 +52,7 @@ public sealed partial class Converter
             (gray, ch) = (pg.Gray, pg.Chars);
         }
 
+        Routing.PageTypePrediction? type = ClassifyUpright(gray, t);
         t0 = Stopwatch.GetTimestamp();
         List<TextLines.Segment> tsegs = TextLines.Segments(TextLines.Words(ch));
         LayerFixes.DroppedLigatures(tsegs, ch);
@@ -126,6 +128,7 @@ public sealed partial class Converter
             if (k == 0 && pg.ImageBoxes.Count > 0) PipelineOps.ImageFigures(page, pg.ImageBoxes);
         }
 
+        page.Type = type;
         if (k == 0 && pg.Rotation == 0) page.ShrikeRaw = ch.ShrikeRaw;
         if (k != 0)
         {

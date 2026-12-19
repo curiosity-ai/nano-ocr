@@ -266,6 +266,24 @@ public static partial class Render
         return top >= 0.5 * n ? "" : t;
     }
 
+    /// <summary>Whether a list block's text carries its own marker (<c>_OL_MARK</c>): <c>page_html</c> then writes it as a
+    /// paragraph instead of a list item.</summary>
+    internal static bool OlMarked(string text) => OlMark.IsMatch(text);
+
+    /// <summary>
+    /// The clean-up <c>page_html</c> applies to its whole output (ligatures expanded, junk Han removed, spaces between
+    /// CJK characters dropped), applied to one piece of text. None of the three can match across an HTML tag or a line
+    /// break, so applying them per block (or per table cell line) gives the text the page's HTML shows.
+    /// </summary>
+    internal static string CleanText(string s)
+    {
+        if (s.AsSpan().IndexOfAnyInRange('\uFB00', '\uFB06') >= 0)
+            foreach (var (lig, letters) in LigExpand)
+                s = s.Replace(lig.ToString(), letters);
+        s = JunkHanRe.Replace(s, JunkHan);
+        return CjkSp.Replace(s, "");
+    }
+
     /// <summary>Port of <c>render.page_html</c>: the page's blocks as HTML, one element per line.</summary>
     public static string PageHtml(Page page)
     {

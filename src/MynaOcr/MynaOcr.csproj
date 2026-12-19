@@ -14,6 +14,8 @@
   <ItemGroup>
     <EmbeddedResource Include="Core/Resources/pyunicode.bin" LogicalName="MynaOcr.pyunicode.bin" />
     <EmbeddedResource Include="Core/Resources/pynorm.bin" LogicalName="MynaOcr.pynorm.bin" />
+    <!-- NanoOCR's page-type model (Apache-2.0; Routing/Assets/README.md) -->
+    <EmbeddedResource Include="Routing/Assets/pagetype.onnx" LogicalName="MynaOcr.pagetype.onnx" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="System.Numerics.Tensors" Version="10.0.0" />
