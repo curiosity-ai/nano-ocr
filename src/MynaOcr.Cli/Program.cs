@@ -69,6 +69,10 @@ options that are not Python's:
                      (the sideways fallback is on by default; off, every output equals Python's)
   --slanet           table structure from PaddleOCR's SLANet_plus, cells filled with Myna's text (off by default)
   --slanet-model F   the converted slanet_plus.onnx (default: the model folder's, else the MynaOCR.Models package's)
+  --reference        read exactly as the Python pipeline reads (the library's speed settings off)
+  --tune NAME=VALUE  one speed setting (batch, batch-width, hw-conf, hw-lexskip; see ReadingTuning)
+  --sequential       read the inputs one page at a time with every thread on the page (by default several pages are
+                     read at once, a thread each; the outputs are the same)
 
 classify: per page, the category a PageRouter routes on and the page-type model's probabilities.
 
@@ -80,8 +84,9 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         public string? Models;
         public string Out = ".";
         public bool Json, Html, Md, Overlay, Pdf;
-        public bool NoMath, KeepFurniture, Classify, NoSideways, SlaNet;
+        public bool NoMath, KeepFurniture, Classify, NoSideways, SlaNet, Sequential, Reference;
         public string? SlaNetModel;
+        public ReadingTuning Tuning = ReadingTuning.Default;
         public MarkdownOptions Markdown = MarkdownOptions.Default;
         public int Pages;
         public int Threads = 4;
@@ -135,6 +140,12 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--no-sideways": a.NoSideways = true; break;
                 case "--slanet": a.SlaNet = true; break;
                 case "--slanet-model": a.SlaNetModel = Next(); a.SlaNet = true; if (a.SlaNetModel is null) return Error("argument --slanet-model: expected one argument"); break;
+                case "--sequential": a.Sequential = true; break;
+                case "--reference": a.Reference = true; break;
+                case "--tune":
+                    if (Tune(a.Tuning, Next()) is not { } tn) return Error("argument --tune: expected NAME=VALUE (batch, batch-width, hw-conf, hw-lexskip)");
+                    a.Tuning = tn;
+                    break;
                 case "--models" or "--model-dir": a.Models = Next() ?? (string?)null; if (a.Models is null) return Error($"argument {s}: expected one argument"); break;
                 case "--out": a.Out = Next() ?? ""; if (a.Out.Length == 0) return Error("argument --out: expected one argument"); break;
                 case "--pages":
@@ -163,7 +174,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
             ocr = new MynaOCR(new MynaOcrOptions
             {
                 ModelDir = a.Models, Threads = a.Threads, Math = !a.NoMath, ClassifyPages = a.Classify, SidewaysFallback = !a.NoSideways, SlaNet = a.SlaNet, SlaNetModel = a.SlaNetModel,
-                Markdown = a.Markdown, KeepFurniture = a.KeepFurniture,
+                Markdown = a.Markdown, KeepFurniture = a.KeepFurniture, Reference = a.Reference, Tuning = a.Tuning,
             });
         }
         catch (InvalidOperationException e)
@@ -174,23 +185,53 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         Directory.CreateDirectory(a.Out);
         int failed = 0;
         var used = new Dictionary<string, int>();
-        foreach (string path in a.Inputs)
+        string NameOf(string path)
         {
             string stem = Path.GetFileNameWithoutExtension(path);
             used[stem] = used.GetValueOrDefault(stem) + 1;
-            string name = used[stem] == 1 ? stem : $"{stem}-{used[stem]}";
-            int n;
-            try
+            return used[stem] == 1 ? stem : $"{stem}-{used[stem]}";
+        }
+
+        void Fail(string path, Exception e)
+        {
+            failed++;
+            string msg = string.IsNullOrEmpty(e.Message) ? e.GetType().Name : e.Message;
+            Console.Error.WriteLine(msg.Contains(path, StringComparison.Ordinal) ? msg : $"{path}: {msg}");
+        }
+
+        long t0 = Stopwatch.GetTimestamp();
+        if (a.Sequential || a.Inputs.Count == 1)
+        {
+            foreach (string path in a.Inputs)
             {
-                long t0 = Stopwatch.GetTimestamp();
-                n = ConvertOne(ocr, path, a, name);
-                Console.Error.WriteLine($"{path}: {n} pages -> {a.Out} ({Stopwatch.GetElapsedTime(t0).TotalSeconds:F1} s)");
+                string name = NameOf(path);
+                try
+                {
+                    t0 = Stopwatch.GetTimestamp();
+                    int n = WriteOne([.. ocr.Convert(path, a.Pages)], path, a, name);
+                    Console.Error.WriteLine($"{path}: {n} pages -> {a.Out} ({Stopwatch.GetElapsedTime(t0).TotalSeconds:F1} s)");
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    Fail(path, e);
+                }
             }
-            catch (Exception e) when (e is not OutOfMemoryException)
+        }
+        else
+        {
+            foreach (var (path, pages, err) in ocr.ConvertMany(a.Inputs, a.Pages))
             {
-                failed++;
-                string msg = string.IsNullOrEmpty(e.Message) ? e.GetType().Name : e.Message;
-                Console.Error.WriteLine(msg.Contains(path, StringComparison.Ordinal) ? msg : $"{path}: {msg}");
+                string name = NameOf(path);
+                try
+                {
+                    if (err is not null) throw err;
+                    int n = WriteOne([.. pages!], path, a, name);
+                    Console.Error.WriteLine($"{path}: {n} pages -> {a.Out} ({Stopwatch.GetElapsedTime(t0).TotalSeconds:F1} s)");
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    Fail(path, e);
+                }
             }
         }
 
@@ -198,10 +239,9 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         return failed > 0 ? 1 : 0;
     }
 
-    /// <summary><c>_convert_one</c>: convert one input and write its outputs as OUT/&lt;name&gt;.*; returns the number of pages.</summary>
-    private static int ConvertOne(MynaOCR ocr, string path, Options a, string name)
+    /// <summary><c>_convert_one</c>: write one converted input's outputs as OUT/&lt;name&gt;.*; returns the number of pages.</summary>
+    private static int WriteOne(List<OcrPage> ocrPages, string path, Options a, string name)
     {
-        List<OcrPage> ocrPages = [.. ocr.Convert(path, a.Pages)];
         List<Page> pages = [.. ocrPages.Select(p => p.Page)];
         foreach (Page p in pages)   // an image that declares no resolution: --dpi
             if (p.Dpi == 0 && a.Dpi != 0) p.Dpi = a.Dpi;
@@ -336,8 +376,9 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
     {
         string? models = null;
         int threads = 1, runs = 3;
-        bool math = true, classify = false, sideways = true, slanet = false;
+        bool math = true, classify = false, sideways = true, slanet = false, many = false, reference = false;
         string? slanetModel = null;
+        ReadingTuning tuning = ReadingTuning.Default;
         var files = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -351,12 +392,36 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--no-sideways": sideways = false; break;
                 case "--slanet": slanet = true; break;
                 case "--slanet-model": slanetModel = args[++i]; slanet = true; break;
+                case "--many": many = true; break;
+                case "--reference": reference = true; break;
+                case "--tune": tuning = Tune(tuning, args[++i]) ?? throw new ArgumentException("--tune NAME=VALUE"); break;
                 default: files.Add(args[i]); break;
             }
         }
 
         if (files.Count == 0) return Error("bench: FILES are required");
-        var conv = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, Math = math, ClassifyPages = classify, SidewaysFallback = sideways, SlaNet = slanet, SlaNetModel = slanetModel }).Converter;
+        var ocr = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, Math = math, ClassifyPages = classify, SidewaysFallback = sideways, SlaNet = slanet, SlaNetModel = slanetModel, Reference = reference, Tuning = tuning });
+        if (many)
+        {
+            // throughput: all files through ConvertMany (pages read concurrently), best of R after an untimed pass
+            int np = 0;
+            foreach (var (_, ps, err) in ocr.ConvertMany(files)) np += ps?.Count ?? throw err!;
+            double bestMs = double.MaxValue;
+            var all = new List<double>();
+            for (int r = 0; r < runs; r++)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                foreach (var (_, ps, err) in ocr.ConvertMany(files)) _ = ps ?? throw err!;
+                double ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+                all.Add(ms);
+                bestMs = Math.Min(bestMs, ms);
+            }
+
+            Console.WriteLine($"many: {np} pages, best {bestMs:F0} ms = {bestMs / np:F1} ms/page; runs {string.Join(" ", all.Select(v => (v / np).ToString("F1", CultureInfo.InvariantCulture)))} ms/page");
+            return 0;
+        }
+
+        var conv = ocr.Converter;
         foreach (string f in files) foreach (var _ in conv.Convert(f)) { }
         var best = files.ToDictionary(f => f, _ => double.MaxValue);
         var stages = new SortedDictionary<string, double>(StringComparer.Ordinal);
@@ -378,6 +443,25 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         Console.WriteLine($"TOTAL\t{best.Values.Sum():F0}");
         Console.WriteLine("stages(last run, ms): " + string.Join(", ", stages.Select(kv => $"{kv.Key}: {kv.Value:F0}")));
         return 0;
+    }
+
+    /// <summary><c>--tune NAME=VALUE</c>: one setting of <see cref="ReadingTuning"/> changed, or null.</summary>
+    private static ReadingTuning? Tune(ReadingTuning t, string? arg)
+    {
+        if (arg is null || arg.Split('=', 2) is not [string name, string value]) return null;
+        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)) return null;
+        return name switch
+        {
+            "batch" => t with { RecognizerBatch = (int)v },
+            "batch-width" => t with { RecognizerBatchWidth = (int)v },
+            "hw-conf" => t with { HandwritingConfidence = v },
+            "hw-lexskip" => t with { HandwritingLexiconSkip = v },
+            "hw-page" => t with { HandwritingPageShare = v },
+            "hw-page-conf" => t with { HandwritingPageConfidence = v },
+            "math-cues" => t with { MathCues = (int)v },
+            "lazy-r6" => t with { LazyExpertRouter = v != 0 },
+            _ => null,
+        };
     }
 
     // ----------------------------------------------------------------- download

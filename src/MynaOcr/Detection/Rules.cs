@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics;
 using MynaOcr.Imaging;
 
 namespace MynaOcr;
@@ -18,19 +19,42 @@ public static class Rules
     public const int MaxSide = 2000;
     public const int MaxRules = 300;
 
-    private static readonly Lock Gate = new();
-    private static GrayImage? _cacheKey;
-    private static (double S, int H, int W, GrayImage B) _cacheImg;
-    private static readonly Dictionary<(int, int), (List<int[]> H, List<int[]> V)> CachePieces = [];
+    /// <summary>A page image's working copy and the pieces found on it per (lh, lv), kept while the image lives (Python
+    /// caches the last page image; pages read concurrently each keep their own).</summary>
+    private sealed class Prepared(double s, int h, int w, GrayImage b)
+    {
+        public readonly double S = s;
+        public readonly int H = h, W = w;
+        public readonly GrayImage B = b;
+        public readonly Dictionary<(int, int), (List<int[]> H, List<int[]> V)> Pieces = [];
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GrayImage, Prepared> Cache = [];
 
     /// <summary><c>_binary(gray)</c>: dark against its 31×31 neighbourhood by 20 levels, or darker than Otsu's threshold (at most 160); 0/1.</summary>
     public static GrayImage Binary(GrayImage g)
     {
         GrayImage bg = Cv.Blur(g, 31, 31);
-        var (t, _) = Cv.Threshold(g, 0, 255, ThresholdType.Binary, otsu: true);
-        GrayImage m = Cv.CompareLess(Cv.Add(g, 20), bg);
-        GrayImage m2 = Cv.CompareLess(g, Math.Min(t, 160));
-        for (int i = 0; i < g.Width * g.Height; i++) m.Pixels[i] = (byte)((m.Pixels[i] | m2.Pixels[i]) >> 7);
+        double t = Cv.OtsuThreshold(g.Pixels.AsSpan(0, g.Width * g.Height));
+        // (sat(g + 20) < bg) | (g < min(t, 160)), fused: g < x for a whole g is g < ceil(x)
+        int tc = (int)Math.Clamp(Math.Ceiling(Math.Min(t, 160)), 0, 255);
+        var m = new GrayImage(g.Width, g.Height);
+        int n = g.Width * g.Height, i = 0;
+        ReadOnlySpan<byte> gs = g.Pixels.AsSpan(0, n), bs = bg.Pixels.AsSpan(0, n);
+        Span<byte> ms = m.Pixels.AsSpan(0, n);
+        var v235 = Vector512.Create((byte)235);
+        var v20 = Vector512.Create((byte)20);
+        var vt = Vector512.Create((byte)tc);
+        var one = Vector512.Create((byte)1);
+        for (; i + Vector512<byte>.Count <= n; i += Vector512<byte>.Count)
+        {
+            Vector512<byte> gv = Vector512.Create(gs.Slice(i, Vector512<byte>.Count));
+            Vector512<byte> bv = Vector512.Create(bs.Slice(i, Vector512<byte>.Count));
+            Vector512<byte> c = Vector512.LessThan(Vector512.Min(gv, v235) + v20, bv) | Vector512.LessThan(gv, vt);
+            (c & one).CopyTo(ms.Slice(i));
+        }
+
+        for (; i < n; i++) ms[i] = (byte)(Math.Min(gs[i] + 20, 255) < bs[i] || gs[i] < tc ? 1 : 0);
         return m;
     }
 
@@ -71,26 +95,57 @@ public static class Rules
         return res;
     }
 
-    /// <summary><c>_prep(gray)</c>: (scale, working size, binary), cached for the last page image.</summary>
-    private static (double S, int H, int W, GrayImage B) Prep(GrayImage gray)
+    /// <summary><c>_prep(gray)</c>: (scale, working size, binary), cached for the page image.</summary>
+    private static Prepared Prep(GrayImage gray)
     {
-        lock (Gate)
-        {
-            if (ReferenceEquals(_cacheKey, gray)) return _cacheImg;
-        }
-
+        if (Cache.TryGetValue(gray, out Prepared? p)) return p;
         int hh = gray.Height, ww = gray.Width;
         double s = Math.Min(1.0, MaxSide / (double)Math.Max(hh, ww));
         GrayImage g = s < 1 ? Pyramid.Area(gray, Math.Max(1, (int)(ww * s)), Math.Max(1, (int)(hh * s))) : gray;
         GrayImage b = Binary(g);
-        lock (Gate)
+        return Cache.GetValue(gray, _ => new Prepared(s, g.Height, g.Width, b));
+    }
+
+    /// <summary>
+    /// <c>cv2.morphologyEx(mask, MORPH_OPEN, ones((1, k)))</c> for a 0/1 mask, by runs: within a run [s, e) of ones the
+    /// erosion keeps the x whose window <c>[x − a, x − a + k)</c> (cut to the row) lies in the run, an interval [p, q), and
+    /// the dilation (the same window) sets <c>[p + a − k + 1, q + a)</c>; OpenCV's borders never win (a = k / 2).
+    /// </summary>
+    internal static GrayImage OpenRows(GrayImage mask, int k)
+    {
+        int w = mask.Width, h = mask.Height, a = k / 2;
+        var o = new GrayImage(w, h);
+        if (k <= 1)
         {
-            _cacheKey = gray;
-            _cacheImg = (s, g.Height, g.Width, b);
-            CachePieces.Clear();
+            mask.Pixels.AsSpan(0, w * h).CopyTo(o.Pixels);
+            return o;
         }
 
-        return (s, g.Height, g.Width, b);
+        for (int y = 0; y < h; y++)
+        {
+            ReadOnlySpan<byte> row = mask.Pixels.AsSpan(y * w, w);
+            Span<byte> dst = o.Pixels.AsSpan(y * w, w);
+            int x = 0;
+            while (x < w)
+            {
+                int s0 = row[x..].IndexOfAnyExcept((byte)0);
+                if (s0 < 0) break;
+                s0 += x;
+                int e = row[s0..].IndexOf((byte)0);
+                int e0 = e < 0 ? w : s0 + e;
+                int p = s0 == 0 ? 0 : s0 + a;              // eroded run [p, q)
+                int q = e0 == w ? w : e0 + a - k + 1;
+                if (q > p)
+                {
+                    int lo = Math.Max(0, p + a - k + 1), hi = Math.Min(w, q + a);
+                    dst[lo..hi].Fill(1);
+                }
+
+                x = e0;
+            }
+        }
+
+        return o;
     }
 
     /// <summary>
@@ -99,25 +154,30 @@ public static class Rules
     /// </summary>
     public static (List<float[]> Hr, List<float[]> Vr) FindRules(GrayImage gray, double unit, IReadOnlyList<float[]>? segBoxes = null)
     {
-        var (s, h, w, b) = Prep(gray);
+        Prepared prep = Prep(gray);
+        var (s, h, w, b) = (prep.S, prep.H, prep.W, prep.B);
         double u = Math.Max(unit * s, 4.0);
         int lh = (int)Math.Max(MinHUnits * u, MinFrac * w);
         int lv = (int)Math.Max(MinVUnits * u, MinFrac * h);
         (List<int[]> H, List<int[]> V) pk;
         bool hit;
-        lock (Gate)
+        lock (prep.Pieces)
         {
-            hit = CachePieces.TryGetValue((lh, lv), out pk);
+            hit = prep.Pieces.TryGetValue((lh, lv), out pk);
         }
 
         if (!hit)
         {
-            GrayImage ho = Cv.MorphologyEx(b, MorphOp.Open, lh, 1);
-            GrayImage vo = Cv.MorphologyEx(b, MorphOp.Open, 1, lv);
-            pk = (Pieces(ho, true, 3), Pieces(vo, false, 3));
-            lock (Gate)
+            List<int[]>? ph = null, pv = null;   // horizontal and vertical are independent: at once
+            Core.Parallelism.Jobs([1.0, 1.0], j =>
             {
-                if (ReferenceEquals(_cacheKey, gray)) CachePieces[(lh, lv)] = pk;
+                if (j == 0) ph = Pieces(OpenRows(b, lh), true, 3);   // OpenRows = Cv.MorphologyEx(b, MorphOp.Open, lh, 1) on a 0/1 mask
+                else pv = Pieces(Cv.MorphologyEx(b, MorphOp.Open, 1, lv), false, 3);
+            });
+            pk = (ph!, pv!);
+            lock (prep.Pieces)
+            {
+                prep.Pieces[(lh, lv)] = pk;
             }
         }
 

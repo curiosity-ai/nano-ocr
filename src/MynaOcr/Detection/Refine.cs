@@ -65,12 +65,14 @@ public sealed class Refiner
     /// </summary>
     public List<(float[] Centre, double H)> Run(GrayImage gray, IReadOnlyList<(float[] Centre, double H)> lines, CropState state)
     {
-        var res = new List<(float[], double)>();
-        for (int i = 0; i < lines.Count; i += Batch)
+        var res = new (float[], double)[lines.Count];
+        GrayImage[] all = Crop.Map(lines.Count, state, (j, st) => RefineCrop(gray, lines[j].Centre, lines[j].H, st));
+        int nBatches = (lines.Count + Batch - 1) / Batch;
+        Core.Parallelism.Jobs([.. Enumerable.Range(0, nBatches).Select(b => (double)Math.Min(Batch, lines.Count - (b * Batch)))], bi =>
         {
+            int i = bi * Batch;
             int nb = Math.Min(Batch, lines.Count - i);
-            var xs = new GrayImage[nb];
-            for (int j = 0; j < nb; j++) xs[j] = RefineCrop(gray, lines[i + j].Centre, lines[i + j].H, state);
+            GrayImage[] xs = all[i..(i + nb)];
             int w = xs.Max(x => x.Width);
             var data = new float[nb * RH * w];
             var widths = new long[nb];
@@ -100,11 +102,13 @@ public sealed class Refiner
                 float[] c2 = (float[])c.Clone();
                 float dy = (float)((double)Detect.Clip(ty, -0.5f, 0.5f) * h);
                 for (int k = 1; k < c2.Length; k += 2) c2[k] += dy;
-                res.Add((c2, h * NpDet.ExpF(Detect.Clip(th, -0.7f, 0.7f))));
+                res[i + j] = (c2, h * NpDet.ExpF(Detect.Clip(th, -0.7f, 0.7f)));
             }
-        }
 
-        return res;
+            foreach (Tensor t in outs) t.Release();
+        });
+
+        return [.. res];
     }
 
     /// <inheritdoc cref="Run(GrayImage, IReadOnlyList{ValueTuple{float[], double}}, CropState)"/>

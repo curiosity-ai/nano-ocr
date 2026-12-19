@@ -5,8 +5,9 @@ namespace MynaOcr;
 
 /// <summary>
 /// Settings of a <see cref="MynaOCR"/> (and of a <see cref="Converter"/> built from them). Configuration is code: the
-/// library reads no environment variables. Every default reproduces the Python pipeline (<c>myna_ocr</c> 1.0.0) with
-/// the released model folder; the switches that are not Python's are off by default unless stated.
+/// library reads no environment variables. The reading follows the Python pipeline (<c>myna_ocr</c> 1.0.0) with the
+/// released model folder except where <see cref="Tuning"/> departs from it for speed (<see cref="Reference"/> turns that
+/// off); the switches that are not Python's are off by default unless stated.
 /// </summary>
 public sealed class MynaOcrOptions
 {
@@ -78,6 +79,20 @@ public sealed class MynaOcrOptions
 
     /// <summary>Resolution assumed for an image that declares none (0: unknown, 200 for point sizes, as in Python).</summary>
     public double Dpi { get; set; }
+
+    /// <summary>
+    /// Read every page exactly as the Python pipeline reads it: <see cref="ReadingTuning.Python"/> in place of
+    /// <see cref="Tuning"/>. (The other switches that are not Python's, such as <see cref="SidewaysFallback"/>, keep their
+    /// own settings.)
+    /// </summary>
+    public bool Reference { get; set; }
+
+    /// <summary>The settings where the reading departs from Python's to read faster (<see cref="ReadingTuning.Default"/>);
+    /// ignored when <see cref="Reference"/> is set.</summary>
+    public ReadingTuning Tuning { get; set; } = ReadingTuning.Default;
+
+    /// <summary>The tuning in effect: <see cref="ReadingTuning.Python"/> when <see cref="Reference"/> is set.</summary>
+    public ReadingTuning EffectiveTuning => Reference ? ReadingTuning.Python : Tuning;
 
     /// <summary>Where models come from (null: this library's ONNX interpreter over <see cref="ModelDir"/>).</summary>
     public ModelProvider? Provider { get; set; }

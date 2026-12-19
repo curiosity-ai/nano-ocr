@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using MynaOcr.Core;
 using MynaOcr.Imaging;
 
@@ -73,21 +74,16 @@ public static class Detect
     public const double ChanSide = 12;
     public const int ChanMinLines = 200;
 
-    private static readonly Lock BgGate = new();
-    private static (GrayImage Key, int Bg)? _bgCache;
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GrayImage, StrongBox<int>> BgCache = [];
 
-    /// <summary><c>page_bg(gray)</c>: <c>int(np.median(gray))</c> from the 256-bin histogram, cached for the last image.</summary>
+    /// <summary><c>page_bg(gray)</c>: <c>int(np.median(gray))</c> from the 256-bin histogram, cached for the image.</summary>
     public static int PageBg(GrayImage gray)
     {
-        lock (BgGate)
-        {
-            if (_bgCache is { } c && ReferenceEquals(c.Key, gray)) return c.Bg;
-        }
+        if (BgCache.TryGetValue(gray, out StrongBox<int>? c)) return c.Value;
 
         int n = gray.Width * gray.Height;
         Span<long> h = stackalloc long[256];
-        h.Clear();
-        foreach (byte v in gray.Pixels.AsSpan(0, n)) h[v]++;
+        Crop.Histogram(gray.Pixels.AsSpan(0, n), h);
         long cum = 0;
         int lo = -1, hi = -1;
         long tlo = ((n - 1) / 2) + 1, thi = (n / 2) + 1;
@@ -101,12 +97,7 @@ public static class Detect
         lo = lo < 0 ? 256 : lo;
         hi = hi < 0 ? 256 : hi;
         int bg = (int)((lo + hi) / 2.0);
-        lock (BgGate)
-        {
-            _bgCache = (gray, bg);
-        }
-
-        return bg;
+        return BgCache.GetValue(gray, _ => new StrongBox<int>(bg)).Value;
     }
 
     /// <summary>

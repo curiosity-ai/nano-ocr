@@ -68,6 +68,85 @@ public static partial class Cv
         return dst;
     }
 
+    /// <summary>
+    /// <see cref="Remap"/> for the maps <c>mapx[r, i] = xs[i]</c>, <c>mapy[r, i] = yc[i] + (r − half)</c> (float32), with
+    /// <c>crop.straighten</c>'s strip, where every <c>xs[i]</c> is a whole number (otherwise the maps are built and
+    /// <see cref="Remap"/> runs). A whole x has no fraction, so the right-hand taps
+    /// weigh nothing and each pixel is the column's two vertical taps — the same sums <see cref="Remap"/> forms, without
+    /// building the maps.
+    /// </summary>
+    public static GrayImage RemapWholeColumns(GrayImage src, ReadOnlySpan<float> xs, ReadOnlySpan<float> yc, int half, byte borderValue)
+    {
+        int cols = xs.Length, rows = (2 * half) + 1;
+        var dst = new GrayImage(cols, rows);
+        int sw = src.Width, sh = src.Height;
+        byte[] s = src.Pixels, d = dst.Pixels;
+        uint width1 = (uint)Math.Max(sw - 1, 0), height1 = (uint)Math.Max(sh - 1, 0);
+        int cval = borderValue;
+        Span<int> sxs = cols <= 4096 ? stackalloc int[cols] : new int[cols];
+        for (int i = 0; i < cols; i++)
+        {
+            int ix = RoundHalfEven(xs[i] * (float)InterTabSize);
+            if ((ix & (InterTabSize - 1)) != 0) return RemapGrid(src, xs, yc, half, borderValue);
+            sxs[i] = SaturateShort(ix >> InterBits);
+        }
+
+        for (int y = 0; y < rows; y++)
+        {
+            float dy = -half + y;
+            int ro = y * cols;
+            for (int x = 0; x < cols; x++)
+            {
+                int iy = RoundHalfEven((yc[x] + dy) * (float)InterTabSize);
+                int a = (iy & (InterTabSize - 1)) * InterTabSize;   // the x fraction is 0: w1 = w3 = 0
+                int sx = sxs[x], sy = SaturateShort(iy >> InterBits);
+                int w0 = BilinearTab[a * 4], w2 = BilinearTab[(a * 4) + 2];
+                int v;
+                if ((uint)sx < width1 && (uint)sy < height1)
+                {
+                    int o = (sy * sw) + sx;
+                    v = (s[o] * w0) + (s[o + sw] * w2);
+                }
+                else if (sx >= sw || sx + 1 < 0 || sy >= sh || sy + 1 < 0)
+                {
+                    d[ro + x] = borderValue;
+                    continue;
+                }
+                else
+                {
+                    bool x0In = (uint)sx < (uint)sw;
+                    bool y0In = (uint)sy < (uint)sh, y1In = (uint)(sy + 1) < (uint)sh;
+                    int p0 = x0In && y0In ? s[(sy * sw) + sx] : cval;
+                    int p2 = x0In && y1In ? s[((sy + 1) * sw) + sx] : cval;
+                    v = (p0 * w0) + (p2 * w2);
+                }
+
+                d[ro + x] = SaturateU8((v + (1 << (RemapCoefBits - 1))) >> RemapCoefBits);
+            }
+        }
+
+        return dst;
+    }
+
+    /// <summary>The same maps built in full, through <see cref="Remap"/>.</summary>
+    private static GrayImage RemapGrid(GrayImage src, ReadOnlySpan<float> xs, ReadOnlySpan<float> yc, int half, byte borderValue)
+    {
+        int n = xs.Length, rows = (2 * half) + 1;
+        var mapx = new float[rows * n];
+        var mapy = new float[rows * n];
+        for (int r = 0; r < rows; r++)
+        {
+            float dy = -half + r;
+            for (int i = 0; i < n; i++)
+            {
+                mapx[(r * n) + i] = xs[i];
+                mapy[(r * n) + i] = yc[i] + dy;
+            }
+        }
+
+        return Remap(src, mapx, mapy, n, rows, borderValue);
+    }
+
     private static byte SaturateU8(int v) => (byte)Math.Clamp(v, 0, 255);
 
     private static int SaturateShort(int v) => Math.Clamp(v, short.MinValue, short.MaxValue);

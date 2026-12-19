@@ -34,10 +34,11 @@ public sealed partial class Converter
     private (double W, double H) _pageSize;      // pdfpage.PAGE_SIZES for the page just loaded
     private GrayImage? _lastImage;               // the PDF page just rendered (MynaOcrOptions.KeepImages)
 
-    /// <summary><c>Converter(models, threads)</c>. <paramref name="provider"/>: where models come from (null: this
-    /// library's ONNX interpreter); <paramref name="threads"/>: kernel threads per page (0: all cores).</summary>
+    /// <summary><c>Converter(models, threads)</c>: Python's reading (<see cref="MynaOcrOptions.Reference"/>).
+    /// <paramref name="provider"/>: where models come from (null: this library's ONNX interpreter); <paramref name="threads"/>:
+    /// kernel threads per page (0: all cores).</summary>
     public Converter(string models, int threads = 1, ModelProvider? provider = null)
-        : this(models, new MynaOcrOptions { Threads = threads, Provider = provider })
+        : this(models, new MynaOcrOptions { Threads = threads, Provider = provider, Reference = true })
     {
     }
 
@@ -60,8 +61,9 @@ public sealed partial class Converter
         string M(string f) => Path.Combine(models, f);
         if (File.Exists(M("inl_gate.npz"))) InlGate = MathRules.InlGate.Load(M("inl_gate.npz"));
         Det = new Detector(M("det.onnx"), _models);
-        if (Route.HasRouting(models, _models)) Routed = new RoutedRecognizer(_models, models);
-        else Plain = new Recognizer(_models, M("rec.onnx"), M("meta.json"));
+        ReadingTuning tuning = options.EffectiveTuning;
+        if (Route.HasRouting(models, _models)) Routed = new RoutedRecognizer(_models, models) { Tuning = tuning };
+        else Plain = new Recognizer(_models, M("rec.onnx"), M("meta.json")) { BatchLines = tuning.RecognizerBatch, BatchWidth = tuning.RecognizerBatchWidth };
         // the L lexicon's word set for hyphen decisions (render.VOCAB)
         if (MainRec.Lex is { } lex && lex.Set.Count > 0) Render.Vocab = lex.Set;
         RecHi = Routed?.Hi ?? 0;
@@ -148,7 +150,7 @@ public sealed partial class Converter
                 page = PageFromImage(frames[i]);
                 page.Dpi = dpi;
                 if (Options.KeepImages) page.Image = frames[i];
-                if (Marks is not null) RunMarks(path, i, page, null);
+                if (Marks is not null) RunMarks(path, i, page, false);
             }
 
             yield return (i, page);
@@ -178,7 +180,7 @@ public sealed partial class Converter
                     _lastImage = null;
                     var (wPt, hPt) = _pageSize;
                     page.Dpi = 72.0 * System.Math.Max(page.Width, page.Height) / System.Math.Max(System.Math.Max(wPt, hPt), 1e-6);
-                    if (Marks is not null) RunMarks(path, i, page, pdf);
+                    if (Marks is not null) RunMarks(path, i, page, true);
                 }
 
                 yield return (i, page);
@@ -212,14 +214,14 @@ public sealed partial class Converter
     /// <c>_marks</c>: struck-through and underlined words wrapped in &lt;s&gt; / &lt;u&gt; in the page HTML (text-layer
     /// pages of PDFs only: the scan path is off by default). A failure leaves the page unmarked.
     /// </summary>
-    private void RunMarks(string src, int index, Page page, Pdf.PdfDocument? open)
+    private void RunMarks(string src, int index, Page page, bool pdf)
     {
         long t0 = Stopwatch.GetTimestamp();
         try
         {
             double k = 72.0 / (page.Dpi >= 30 ? page.Dpi : 200.0);
             List<ShrikeSpan> spans = [];
-            if (open is not null && page.Source != "ocr")
+            if (pdf && page.Source != "ocr")
             {
                 // shrike opens the file again (a second document in the same pdfium library), as Python's detect() does
                 using var doc = Pdf.PdfDocument.Open(src);

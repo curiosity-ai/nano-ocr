@@ -35,11 +35,11 @@ public sealed partial class Converter
     {
         if (RecHi > 0)
         {
-            var gh = cH.Select(x => Crop.CropLineGeoHi(gray, x.Centre, x.H, RecHi, _crop)).ToList();
+            var gh = Crop.Map(cH.Count, _crop, (i, st) => Crop.CropLineGeoHi(gray, cH[i].Centre, cH[i].H, RecHi, st));
             return ([.. gh.Select(g => g.Geo)], [.. gh.Select(g => g.Hi)]);
         }
 
-        return ([.. cH.Select(x => Crop.CropLineGeo(gray, x.Centre, x.H, _crop))], null);
+        return ([.. Crop.Map(cH.Count, _crop, (i, st) => Crop.CropLineGeo(gray, cH[i].Centre, cH[i].H, st))], null);
     }
 
     /// <summary>Reads cut lines (the group experts' taller strips cut on demand).</summary>
@@ -184,10 +184,10 @@ public sealed partial class Converter
             ls = [.. Enumerable.Range(0, n).Select(i => half[(int)System.Math.Round(i == n - 1 ? half.Count - 1 : i * step, MidpointRounding.ToEven)])];
         }
 
-        return [.. ls.Select(ln =>
+        return [.. Crop.Map(ls.Count, _crop, (i, st) =>
         {
-            var (c, h) = LineGeometry(ln.Centre, ln.H);
-            return Ink(Crop.CropLineGeo(gray, c, h, _crop).Crop).Columns(0, PipelineOps.OrientCrop);
+            var (c, h) = LineGeometry(ls[i].Centre, ls[i].H);
+            return Ink(Crop.CropLineGeo(gray, c, h, st).Crop).Columns(0, PipelineOps.OrientCrop);
         })];
     }
 

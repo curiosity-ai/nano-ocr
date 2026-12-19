@@ -99,6 +99,16 @@ for large buffers (pooled buffers are not zeroed), collection expressions, recor
 `System.Numerics.Tensors.TensorPrimitives` / `Vector<T>` / `Vector256/512` where a loop is hot. Native-AOT compatible:
 no reflection, JSON through a source-generated `JsonSerializerContext`. The library reads no environment variables.
 
+## Reference mode and the speed settings
+
+`MynaOcrOptions.Reference = true` (and the `Converter(models, threads)` constructor, which every parity test uses) reads
+exactly as Python reads. Without it the reading takes `MynaOcrOptions.Tuning` (`ReadingTuning.Default`), the measured
+departures from Python made for speed: each is a named setting of `ReadingTuning` whose Python value is the default of
+`ReadingTuning.Python`, and each was measured for speed and for accuracy against NanoOCR and against Python (README,
+*Speed*). A new departure goes there too, off in `ReadingTuning.Python`. Work that leaves every output byte-identical
+(concurrency, faster kernels and image operations) needs no setting; replayed model runs (`ReplayModels`) must then be
+taken on one thread, since concurrent batches reach the models in another order.
+
 ## Extensions that are not Python's
 
 Everything the Python package does not do lives behind `MynaOcrOptions` (`Math`, `ClassifyPages`, `KeepImages`,

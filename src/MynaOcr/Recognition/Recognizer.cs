@@ -116,6 +116,12 @@ public sealed class Recognizer
     /// <summary><c>hg</c>.</summary>
     public Hangul.Repair? Hg { get; private set; }
 
+    /// <summary><c>recognize.BATCH</c>: lines per model call (<see cref="ReadingTuning.RecognizerBatch"/>).</summary>
+    public int BatchLines { get; set; } = Recognize.Batch;
+
+    /// <summary><c>recognize.BATCH_PIXELS / 32</c>: padded width per model call (<see cref="ReadingTuning.RecognizerBatchWidth"/>).</summary>
+    public int BatchWidth { get; set; } = Recognize.BatchPixels / 32;
+
     /// <summary><c>next_style</c>: per-crop FiLM style for the next call (consumed once), or null.</summary>
     public IReadOnlyList<float>? NextStyle { get; set; }
 
@@ -168,17 +174,33 @@ public sealed class Recognizer
         IReadOnlyList<float>? style = NextStyle;
         NextStyle = null;
         int[] order = [.. Enumerable.Range(0, crops.Count).OrderBy(i => crops[i].Width)];
+        var batches = new List<int[]>();
         int i0 = 0;
         while (i0 < order.Length)
         {
             int j = i0 + 1;
-            while (j < order.Length && j - i0 < Recognize.Batch && crops[order[j]].Width * (j - i0 + 1) * 32 <= Recognize.BatchPixels)
+            while (j < order.Length && j - i0 < BatchLines && crops[order[j]].Width * (j - i0 + 1) <= BatchWidth)
                 j++;
-            int[] ids = order[i0..j];
-            var res = Run([.. ids.Select(k => crops[k])], style is null ? null : [.. ids.Select(k => style[k])]);
-            for (int q = 0; q < ids.Length; q++) (outp[ids[q]], topk[ids[q]]) = res[q];
+            batches.Add(order[i0..j]);
             i0 = j;
         }
+
+        // the batches are independent: run at once, each with its share of the threads (each batch's arithmetic is the
+        // same whichever thread runs it)
+        IModelSession sess = Lex is not null || Clm is not null ? SessTopk! : Sess;   // opened before the batches run
+        if (_inputsOf != sess)
+        {
+            _inputs = [.. sess.InputNames];
+            _inputsOf = sess;
+        }
+
+        bool hasStyle = _inputs!.Contains("style");
+        Parallelism.Jobs([.. batches.Select(b => (double)b.Length * crops[b[^1]].Width)], bi =>
+        {
+            int[] ids = batches[bi];
+            var res = Run(sess, hasStyle, [.. ids.Select(k => crops[k])], style is null ? null : [.. ids.Select(k => style[k])]);
+            for (int q = 0; q < ids.Length; q++) (outp[ids[q]], topk[ids[q]]) = res[q];
+        });
 
         if (Lex is not null) LexPass(outp, topk);
         return [.. outp];
@@ -195,7 +217,7 @@ public sealed class Recognizer
     }
 
     /// <summary><c>Recognizer._run</c>: one batch (padded to its widest crop, rounded up to WIDTH_MULTIPLE).</summary>
-    private List<(Reading, LexInput?)> Run(List<InkCrop> crops, float[]? style)
+    private List<(Reading, LexInput?)> Run(IModelSession sess, bool hasStyle, List<InkCrop> crops, float[]? style)
     {
         int w = crops.Max(c => c.Width);
         w = (int)(Math.Ceiling(w / (double)Recognize.WidthMultiple) * Recognize.WidthMultiple);
@@ -213,15 +235,8 @@ public sealed class Recognizer
         var feed = new Dictionary<string, Tensor> { ["x"] = x, ["widths"] = Tensor.FromLongs(widths, crops.Count) };
         Lexicon? lex = Lex;
         CharLM? clm = Clm;
-        IModelSession sess = lex is not null || clm is not null ? SessTopk! : Sess;
-        string[] names = sess == SessTopk ? Recognize.TopkOutputs : Recognize.PlainOutputs;
-        if (_inputsOf != sess)
-        {
-            _inputs = [.. sess.InputNames];
-            _inputsOf = sess;
-        }
-
-        if (_inputs!.Contains("style"))
+        string[] names = lex is not null || clm is not null ? Recognize.TopkOutputs : Recognize.PlainOutputs;
+        if (hasStyle)
         {
             var st = new float[crops.Count];
             for (int i = 0; i < st.Length; i++) st[i] = style is not null ? style[i] : Recognize.StyleDefault;

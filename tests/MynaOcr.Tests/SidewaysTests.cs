@@ -18,7 +18,7 @@ public sealed class SidewaysTests
     {
         string models = TestData.RequireModels();
         var replay = new ReplayModels(doc, models);
-        var conv = new Converter(models, new MynaOcrOptions { Provider = replay, Threads = 1, SidewaysFallback = true });
+        var conv = new Converter(models, new MynaOcrOptions { Provider = replay, Threads = 1, SidewaysFallback = true, Reference = true });
         var diffs = PipelineParityTests.Compare(doc, conv);
         bool Tie(string m) => m.StartsWith("glyphtree", StringComparison.Ordinal) && (m.Contains(") nb: ") || m.Contains(") ef: "));
         Assert.True(replay.Mismatches.All(Tie), "feeds differ from Python's:\n" + string.Join("\n", replay.Mismatches.Take(30)));
@@ -70,7 +70,7 @@ public sealed class SidewaysTests
     public void NoRegionOnAReadPage()
     {
         string models = TestData.RequireModels();
-        var conv = new Converter(models, new MynaOcrOptions { Provider = new ReplayModels("page_two_column", models), Threads = 1 });
+        var conv = new Converter(models, new MynaOcrOptions { Provider = new ReplayModels("page_two_column", models), Threads = 1, Reference = true });
         var (_, page) = conv.Convert(PipelineParityTests.DocumentPath("page_two_column")).Single();
         Assert.Null(Converter.UnreadRegion(Imaging.ImageReader.ReadImage(PipelineParityTests.DocumentPath("page_two_column")), page.Segs));
     }

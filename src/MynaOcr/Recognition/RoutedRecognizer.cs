@@ -24,6 +24,7 @@ public sealed class RoutedRecognizer
 
     // per call
     private Probs? _p6, _p3;
+    private IReadOnlyList<InkCrop>? _p6Crops;   // ReadingTuning.LazyExpertRouter: the crops router6 has not seen yet
     private double[] _q = [];
     private HashSet<int> _wtop = [];
     private bool _tallOk = true;
@@ -104,6 +105,23 @@ public sealed class RoutedRecognizer
         }
     }
 
+    /// <summary>The settings where the reading departs from Python's (<see cref="ReadingTuning.Python"/> by default).</summary>
+    public ReadingTuning Tuning
+    {
+        get => _tuning;
+        set
+        {
+            _tuning = value;
+            foreach (Recognizer r in _recs.Values)
+            {
+                r.BatchLines = value.RecognizerBatch;
+                r.BatchWidth = value.RecognizerBatchWidth;
+            }
+        }
+    }
+
+    private ReadingTuning _tuning = ReadingTuning.Python;
+
     /// <summary><c>main</c>: the L recognizer (its <see cref="Recognizer.Lex"/> set is the pipeline's <c>render.VOCAB</c>).</summary>
     public Recognizer Main { get; }
 
@@ -140,11 +158,23 @@ public sealed class RoutedRecognizer
     /// <summary><c>RoutedRecognizer.probs</c>.</summary>
     private Probs RouteProbs(IReadOnlyList<InkCrop> crops)
     {
+        if (_r6 is not null && _tuning.LazyExpertRouter)
+        {
+            _p6 = null;
+            _p6Crops = crops;   // router6 runs when a line is first read as W
+            return _p3 = WindowProbs(crops, _router);
+        }
+
         if (_r6 is not null)
         {
-            _p6 = WindowProbs(crops, _r6);
-            _p3 = WindowProbs(crops, _router);
-            return _p3;
+            Probs? p6 = null, p3 = null;   // two models on the same windows: at once
+            Parallelism.Jobs([1.0, 1.0], j =>
+            {
+                if (j == 0) p6 = WindowProbs(crops, _r6);
+                else p3 = WindowProbs(crops, _router);
+            });
+            (_p6, _p3, _p6Crops) = (p6, p3, null);
+            return _p3!;
         }
 
         return WindowProbs(crops, _router);
@@ -189,10 +219,13 @@ public sealed class RoutedRecognizer
     /// <summary><c>RoutedRecognizer._probs1</c>: softmax of the router's logits on each line's first RW columns (float32).</summary>
     private static Probs Probs1(IReadOnlyList<InkCrop> crops, IModelSession sess)
     {
-        var all = new List<double>();
-        int C = 3;
-        for (int i = 0; i < crops.Count; i += Route.RouterBatch)
+        int nb = (crops.Count + Route.RouterBatch - 1) / Route.RouterBatch;
+        var parts = new float[nb][];
+        var cs = new int[nb];
+        // the batches are independent: run at once, each with its share of the threads
+        Parallelism.Jobs([.. Enumerable.Range(0, nb).Select(b => (double)Math.Min(Route.RouterBatch, crops.Count - (b * Route.RouterBatch)))], b =>
         {
+            int i = b * Route.RouterBatch;
             var part = crops.Skip(i).Take(Route.RouterBatch).Select(c => c.Columns(0, Route.RW)).ToList();
             int W = Math.Max(8, (int)(Math.Ceiling(part.Max(c => c.Width) / 8.0) * 8));
             Tensor x = Tensor.Float([part.Count, 1, 32, W], clear: true);
@@ -207,21 +240,29 @@ public sealed class RoutedRecognizer
             Tensor[] o = sess.Run(null, new Dictionary<string, Tensor> { ["x"] = x, ["widths"] = Tensor.FromLongs(widths, part.Count) });
             x.Release();
             Tensor lg = o[0];
-            C = lg.Shape[1];
+            int C = lg.Shape[1];
             float[] l = lg.Floats.ToArray();
             foreach (Tensor t in o) t.Release();
             var e = new float[C];
+            var p = new float[part.Count * C];
             for (int j = 0; j < part.Count; j++)
             {
                 float mx = l[j * C];
                 for (int c = 1; c < C; c++) mx = Math.Max(mx, l[j * C + c]);   // np.max (no NaN here)
                 for (int c = 0; c < C; c++) e[c] = MathF.Exp(l[j * C + c] - mx);
                 float s = Py.PairwiseSum(e);
-                for (int c = 0; c < C; c++) all.Add(e[c] / s);
+                for (int c = 0; c < C; c++) p[j * C + c] = e[c] / s;
             }
-        }
 
-        return new Probs([.. all], crops.Count, C, true);
+            parts[b] = p;
+            cs[b] = C;
+        });
+        int C0 = nb > 0 ? cs[0] : 3;
+        var all = new double[crops.Count * C0];
+        int at = 0;
+        foreach (float[] p in parts)
+            foreach (float v in p) all[at++] = v;
+        return new Probs(all, crops.Count, C0, true);
     }
 
     /// <summary><c>RoutedRecognizer.route</c>: per line the group index, the runner-up (-1 when sure), the best group other than L.</summary>
@@ -286,6 +327,12 @@ public sealed class RoutedRecognizer
     /// <summary><c>RoutedRecognizer._read(g, idx, crops, hi)</c>: lines idx read by group g's model (xs in crop columns).</summary>
     private Reading[] ReadGroup(string g, int[] idx, IReadOnlyList<InkCrop> crops, IReadOnlyList<IHiCrop>? hi)
     {
+        if (g == "W" && _r6 is not null && _p6Crops is not null)
+        {
+            _p6 = WindowProbs(_p6Crops, _r6);   // the probabilities RouteProbs would have computed
+            _p6Crops = null;
+        }
+
         if (g == "W" && _r6 is not null && _p6 is not null) return ReadW(idx, crops, hi);
         if (_heights[g] == 32) return [.. _recs[g].Read([.. idx.Select(k => crops[k])])];
         Dictionary<int, IHiCrop> hiMap;
@@ -557,9 +604,34 @@ public sealed class RoutedRecognizer
     /// <summary><c>RoutedRecognizer._hand</c>: low-confidence L lines read again by the handwriting reader.</summary>
     private void Hand(Reading?[] outp, string?[] src, IReadOnlyList<InkCrop> crops, IReadOnlyList<IHiCrop>? hi)
     {
-        int[] ks = [.. Enumerable.Range(0, outp.Length).Where(k => src[k] == "L" && outp[k] is not null && outp[k]!.Conf < Route.HwConf
+        double hwConf = _tuning.HandwritingConfidence, lexSkip = _tuning.HandwritingLexiconSkip;
+        int[] ks = [.. Enumerable.Range(0, outp.Length).Where(k => src[k] == "L" && outp[k] is not null && outp[k]!.Conf < hwConf
                                                                 && PyText.Count(outp[k]!.Text, PyUnicode.IsAlnum) >= 2)];
         LastHwp = null;   // no gate: P is empty
+        if (_tuning.HandwritingPageShare > 0)   // not Python's: a page that reads like print skips the reader
+        {
+            int n = 0, low = 0;
+            for (int k = 0; k < outp.Length; k++)
+            {
+                if (src[k] != "L" || outp[k] is null || PyText.Count(outp[k]!.Text, PyUnicode.IsAlnum) < 2) continue;
+                n++;
+                if (outp[k]!.Conf < _tuning.HandwritingPageConfidence) low++;
+            }
+
+            if (low < _tuning.HandwritingPageShare * n || n == 0) return;
+        }
+
+        if (lexSkip > 0 && Main.Lex is not null)   // HW_LEXSKIP
+        {
+            WordList vocab = Main.Lex.Set;
+            bool Clean(string t)
+            {
+                var ws = Lexicon.Words(t).Where(w => PyText.Len(w) >= 3).ToList();
+                return ws.Count > 0 && ws.All(w => vocab.Contains(PyText.Lower(w)));
+            }
+
+            ks = [.. ks.Where(k => !(outp[k]!.Conf >= lexSkip && Clean(outp[k]!.Text)))];
+        }
         if (ks.Length == 0) return;
         var rH = ReadGroup("H", ks, crops, hi);
         var before = ks.ToDictionary(k => k, k => outp[k]!);

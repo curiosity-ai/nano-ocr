@@ -89,7 +89,7 @@ public sealed class SlaNetTests
             if (Converted.TryGetValue(doc, out var r)) return r;
             // Myna's models replayed (Python's outputs, so the segments are Python's to the bit), SLANet interpreted
             var replay = new SlaNetReplay(doc, TestData.RequireModels());
-            var conv = new Converter(replay.ModelDir, new MynaOcrOptions { Threads = 0, SlaNet = true, SlaNetModel = ModelPath(), KeepImages = true, Provider = replay });
+            var conv = new Converter(replay.ModelDir, new MynaOcrOptions { Threads = 1, Reference = true, SlaNet = true, SlaNetModel = ModelPath(), KeepImages = true, Provider = replay });
             return Converted[doc] = [.. conv.Convert(PipelineParityTests.DocumentPath(doc))];
         }
     }
@@ -250,7 +250,7 @@ public sealed class SlaNetTests
             try
             {
                 ModelProvider provider = traces is not null && Directory.Exists(Path.Combine(traces, doc)) ? new SlaNetReplay(doc, models, traces) : new ModelProvider();
-                var conv = new Converter(models, new MynaOcrOptions { Threads = 1, SlaNet = true, SlaNetModel = ModelPath(), SidewaysFallback = false, Provider = provider });
+                var conv = new Converter(models, new MynaOcrOptions { Threads = 1, Reference = true, SlaNet = true, SlaNetModel = ModelPath(), SidewaysFallback = false, Provider = provider });
                 var pages = conv.Convert(f.GetProperty("source").GetString()!).ToList();
                 var wp = f.GetProperty("pages").EnumerateArray().ToList();
                 for (int i = 0; i < System.Math.Min(wp.Count, pages.Count); i++)
