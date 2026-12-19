@@ -14,9 +14,9 @@
 # without the package it points to.
 
 variables:
-  projectLibrary:     './src/NanoOcr/NanoOcr.csproj'
-  projectCli:         './src/NanoOcr.Cli/NanoOcr.Cli.csproj'
-  solution:           './NanoOcr.slnx'
+  projectLibrary:     './pico/src/NanoOcr/NanoOcr.csproj'
+  projectCli:         './pico/src/NanoOcr.Cli/NanoOcr.Cli.csproj'
+  solution:           './pico/NanoOcr.slnx'
   buildConfiguration: 'Release'
   targetVersion:      yy.M.$(build.buildId)
   packageDir:         '$(Build.ArtifactStagingDirectory)/packages'
