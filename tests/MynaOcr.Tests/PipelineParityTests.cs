@@ -57,11 +57,16 @@ public sealed class PipelineParityTests
     {
         string models = TestData.RequireModels();
         TestData.RequireFixture(Path.Combine("trace", doc, "pages.json"));
-        var diffs = Compare(doc, new Converter(models, 0, new ModelProvider()));
+        var diffs = Compare(doc, new Converter(models, 0, new ModelProvider()), confTolerance: 1e-4);
+        // a line confidence is a mean of model probabilities, written rounded to 4 places: interpreter float noise can move
+        // it across a rounding boundary (multipage_g4 line 24: Python 0.98405918, the interpreter 0.98404692 -> 0.9841 / 0.984)
+        foreach (string n in diffs.Where(d => d.StartsWith("note:", StringComparison.Ordinal)))
+            TestContext.Current.TestOutputHelper?.WriteLine(n);
+        diffs.RemoveAll(d => d.StartsWith("note:", StringComparison.Ordinal));
         Assert.True(diffs.Count == 0, string.Join("\n", diffs.Take(30)));
     }
 
-    private static List<string> Compare(string doc, Converter conv)
+    private static List<string> Compare(string doc, Converter conv, double confTolerance = 0)
     {
         string path = DocumentPath(doc);
         using JsonDocument want = JsonDocument.Parse(File.ReadAllText(TestData.RequireFixture(Path.Combine("trace", doc, "pages.json"))));
@@ -75,7 +80,7 @@ public sealed class PipelineParityTests
             string html = wp[k].GetProperty("html").GetString()!;
             if (page.Html != html) diffs.Add($"{doc} p{index} html differs:\n{FirstDiff(page.Html, html)}");
             using JsonDocument got = JsonDocument.Parse(PyJson.Dumps(Export.PageJson(page, index), 1));
-            JsonDiff($"{doc} p{index} json", got.RootElement, wp[k].GetProperty("json"), diffs);
+            JsonDiff($"{doc} p{index} json", got.RootElement, wp[k].GetProperty("json"), diffs, confTolerance);
         }
 
         return diffs;
@@ -89,7 +94,7 @@ public sealed class PipelineParityTests
         return $"  C#     ...{a[s..System.Math.Min(a.Length, i + 200)]}\n  Python ...{b[s..System.Math.Min(b.Length, i + 200)]}";
     }
 
-    internal static void JsonDiff(string at, JsonElement got, JsonElement want, List<string> diffs)
+    internal static void JsonDiff(string at, JsonElement got, JsonElement want, List<string> diffs, double confTolerance = 0)
     {
         if (diffs.Count > 60) return;
         if (got.ValueKind != want.ValueKind)
@@ -106,7 +111,7 @@ public sealed class PipelineParityTests
                 var wk = want.EnumerateObject().Select(p => p.Name).ToList();
                 if (!gk.SequenceEqual(wk)) diffs.Add($"{at}: keys [{string.Join(",", gk)}] vs Python [{string.Join(",", wk)}]");
                 foreach (JsonProperty p in want.EnumerateObject())
-                    if (got.TryGetProperty(p.Name, out JsonElement g)) JsonDiff($"{at}.{p.Name}", g, p.Value, diffs);
+                    if (got.TryGetProperty(p.Name, out JsonElement g)) JsonDiff($"{at}.{p.Name}", g, p.Value, diffs, confTolerance);
                 break;
             }
 
@@ -114,7 +119,7 @@ public sealed class PipelineParityTests
             {
                 int n = got.GetArrayLength(), m = want.GetArrayLength();
                 if (n != m) diffs.Add($"{at}: {n} items vs Python {m}");
-                for (int i = 0; i < System.Math.Min(n, m); i++) JsonDiff($"{at}[{i}]", got[i], want[i], diffs);
+                for (int i = 0; i < System.Math.Min(n, m); i++) JsonDiff($"{at}[{i}]", got[i], want[i], diffs, confTolerance);
                 break;
             }
 
@@ -122,7 +127,10 @@ public sealed class PipelineParityTests
                 if (got.GetString() != want.GetString()) diffs.Add($"{at}: \"{Trunc(got.GetString())}\" vs Python \"{Trunc(want.GetString())}\"");
                 break;
             default:
-                if (got.GetRawText() != want.GetRawText()) diffs.Add($"{at}: {got.GetRawText()} vs Python {want.GetRawText()}");
+                if (got.GetRawText() == want.GetRawText()) break;
+                bool conf = at.EndsWith(".conf", StringComparison.Ordinal) && want.ValueKind == JsonValueKind.Number
+                            && System.Math.Abs(got.GetDouble() - want.GetDouble()) <= confTolerance + 1e-12;
+                diffs.Add($"{(conf ? "note: " : "")}{at}: {got.GetRawText()} vs Python {want.GetRawText()}");
                 break;
         }
     }
