@@ -116,6 +116,12 @@ public sealed class Recognizer
     /// <summary><c>hg</c>.</summary>
     public Hangul.Repair? Hg { get; private set; }
 
+    /// <summary><c>recognize.BATCH</c>: lines per model call (<see cref="ReadingTuning.RecognizerBatch"/>).</summary>
+    public int BatchLines { get; set; } = Recognize.Batch;
+
+    /// <summary><c>recognize.BATCH_PIXELS / 32</c>: padded width per model call (<see cref="ReadingTuning.RecognizerBatchWidth"/>).</summary>
+    public int BatchWidth { get; set; } = Recognize.BatchPixels / 32;
+
     /// <summary><c>next_style</c>: per-crop FiLM style for the next call (consumed once), or null.</summary>
     public IReadOnlyList<float>? NextStyle { get; set; }
 
@@ -172,7 +178,7 @@ public sealed class Recognizer
         while (i0 < order.Length)
         {
             int j = i0 + 1;
-            while (j < order.Length && j - i0 < Recognize.Batch && crops[order[j]].Width * (j - i0 + 1) * 32 <= Recognize.BatchPixels)
+            while (j < order.Length && j - i0 < BatchLines && crops[order[j]].Width * (j - i0 + 1) <= BatchWidth)
                 j++;
             int[] ids = order[i0..j];
             var res = Run([.. ids.Select(k => crops[k])], style is null ? null : [.. ids.Select(k => style[k])]);

@@ -66,6 +66,20 @@ public sealed class MynaOcrOptions
     /// <summary>Resolution assumed for an image that declares none (0: unknown, 200 for point sizes, as in Python).</summary>
     public double Dpi { get; set; }
 
+    /// <summary>
+    /// Read every page exactly as the Python pipeline reads it: <see cref="ReadingTuning.Python"/> in place of
+    /// <see cref="Tuning"/>. (The other switches that are not Python's, such as <see cref="SidewaysFallback"/>, keep their
+    /// own settings.)
+    /// </summary>
+    public bool Reference { get; set; }
+
+    /// <summary>The settings where the reading departs from Python's to read faster (<see cref="ReadingTuning.Default"/>);
+    /// ignored when <see cref="Reference"/> is set.</summary>
+    public ReadingTuning Tuning { get; set; } = ReadingTuning.Default;
+
+    /// <summary>The tuning in effect: <see cref="ReadingTuning.Python"/> when <see cref="Reference"/> is set.</summary>
+    public ReadingTuning EffectiveTuning => Reference ? ReadingTuning.Python : Tuning;
+
     /// <summary>Where models come from (null: this library's ONNX interpreter over <see cref="ModelDir"/>).</summary>
     public ModelProvider? Provider { get; set; }
 

@@ -11,7 +11,7 @@ public sealed class MathSwitchTests
 {
     public static TheoryData<string> Documents() => PipelineParityTests.Documents();
 
-    private static MynaOcrOptions Off(ModelProvider provider, int threads) => new() { Math = false, Provider = provider, Threads = threads };
+    private static MynaOcrOptions Off(ModelProvider provider, int threads) => new() { Math = false, Provider = provider, Threads = threads, Reference = true };
 
     [Theory]
     [MemberData(nameof(Documents))]

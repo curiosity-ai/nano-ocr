@@ -104,6 +104,23 @@ public sealed class RoutedRecognizer
         }
     }
 
+    /// <summary>The settings where the reading departs from Python's (<see cref="ReadingTuning.Python"/> by default).</summary>
+    public ReadingTuning Tuning
+    {
+        get => _tuning;
+        set
+        {
+            _tuning = value;
+            foreach (Recognizer r in _recs.Values)
+            {
+                r.BatchLines = value.RecognizerBatch;
+                r.BatchWidth = value.RecognizerBatchWidth;
+            }
+        }
+    }
+
+    private ReadingTuning _tuning = ReadingTuning.Python;
+
     /// <summary><c>main</c>: the L recognizer (its <see cref="Recognizer.Lex"/> set is the pipeline's <c>render.VOCAB</c>).</summary>
     public Recognizer Main { get; }
 
@@ -557,9 +574,34 @@ public sealed class RoutedRecognizer
     /// <summary><c>RoutedRecognizer._hand</c>: low-confidence L lines read again by the handwriting reader.</summary>
     private void Hand(Reading?[] outp, string?[] src, IReadOnlyList<InkCrop> crops, IReadOnlyList<IHiCrop>? hi)
     {
-        int[] ks = [.. Enumerable.Range(0, outp.Length).Where(k => src[k] == "L" && outp[k] is not null && outp[k]!.Conf < Route.HwConf
+        double hwConf = _tuning.HandwritingConfidence, lexSkip = _tuning.HandwritingLexiconSkip;
+        int[] ks = [.. Enumerable.Range(0, outp.Length).Where(k => src[k] == "L" && outp[k] is not null && outp[k]!.Conf < hwConf
                                                                 && PyText.Count(outp[k]!.Text, PyUnicode.IsAlnum) >= 2)];
         LastHwp = null;   // no gate: P is empty
+        if (_tuning.HandwritingPageShare > 0)   // not Python's: a page that reads like print skips the reader
+        {
+            int n = 0, low = 0;
+            for (int k = 0; k < outp.Length; k++)
+            {
+                if (src[k] != "L" || outp[k] is null || PyText.Count(outp[k]!.Text, PyUnicode.IsAlnum) < 2) continue;
+                n++;
+                if (outp[k]!.Conf < _tuning.HandwritingPageConfidence) low++;
+            }
+
+            if (low < _tuning.HandwritingPageShare * n || n == 0) return;
+        }
+
+        if (lexSkip > 0 && Main.Lex is not null)   // HW_LEXSKIP
+        {
+            WordList vocab = Main.Lex.Set;
+            bool Clean(string t)
+            {
+                var ws = Lexicon.Words(t).Where(w => PyText.Len(w) >= 3).ToList();
+                return ws.Count > 0 && ws.All(w => vocab.Contains(PyText.Lower(w)));
+            }
+
+            ks = [.. ks.Where(k => !(outp[k]!.Conf >= lexSkip && Clean(outp[k]!.Text)))];
+        }
         if (ks.Length == 0) return;
         var rH = ReadGroup("H", ks, crops, hi);
         var before = ks.ToDictionary(k => k, k => outp[k]!);

@@ -31,7 +31,7 @@ public sealed class ExtraCorpusTests
         Parallel.ForEach(docs, new ParallelOptions { MaxDegreeOfParallelism = par }, doc =>
         {
             ReplayModels? replay = mode == "replay" ? new ReplayModels(doc, models) : null;
-            var opts = new MynaOcrOptions { Threads = 1, Provider = replay ?? new ModelProvider(), SidewaysFallback = false };
+            var opts = new MynaOcrOptions { Threads = 1, Provider = replay ?? new ModelProvider(), SidewaysFallback = false, Reference = true };
             List<string> diffs;
             string err = "";
             try
@@ -86,7 +86,7 @@ public sealed class ExtraCorpusIsolate
                 replay.Interpret.UnionWith(job.all.Where(x => x != job.m));
             else
                 replay.Interpret.Add(job.m);
-            var opts = new MynaOcrOptions { Threads = 1, Provider = replay, SidewaysFallback = false };
+            var opts = new MynaOcrOptions { Threads = 1, Provider = replay, SidewaysFallback = false, Reference = true };
             string res;
             try
             {

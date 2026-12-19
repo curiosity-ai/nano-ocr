@@ -33,10 +33,11 @@ public sealed partial class Converter
     private (double W, double H) _pageSize;      // pdfpage.PAGE_SIZES for the page just loaded
     private GrayImage? _lastImage;               // the PDF page just rendered (MynaOcrOptions.KeepImages)
 
-    /// <summary><c>Converter(models, threads)</c>. <paramref name="provider"/>: where models come from (null: this
-    /// library's ONNX interpreter); <paramref name="threads"/>: kernel threads per page (0: all cores).</summary>
+    /// <summary><c>Converter(models, threads)</c>: Python's reading (<see cref="MynaOcrOptions.Reference"/>).
+    /// <paramref name="provider"/>: where models come from (null: this library's ONNX interpreter); <paramref name="threads"/>:
+    /// kernel threads per page (0: all cores).</summary>
     public Converter(string models, int threads = 1, ModelProvider? provider = null)
-        : this(models, new MynaOcrOptions { Threads = threads, Provider = provider })
+        : this(models, new MynaOcrOptions { Threads = threads, Provider = provider, Reference = true })
     {
     }
 
@@ -59,8 +60,9 @@ public sealed partial class Converter
         string M(string f) => Path.Combine(models, f);
         if (File.Exists(M("inl_gate.npz"))) InlGate = MathRules.InlGate.Load(M("inl_gate.npz"));
         Det = new Detector(M("det.onnx"), _models);
-        if (Route.HasRouting(models, _models)) Routed = new RoutedRecognizer(_models, models);
-        else Plain = new Recognizer(_models, M("rec.onnx"), M("meta.json"));
+        ReadingTuning tuning = options.EffectiveTuning;
+        if (Route.HasRouting(models, _models)) Routed = new RoutedRecognizer(_models, models) { Tuning = tuning };
+        else Plain = new Recognizer(_models, M("rec.onnx"), M("meta.json")) { BatchLines = tuning.RecognizerBatch, BatchWidth = tuning.RecognizerBatchWidth };
         // the L lexicon's word set for hyphen decisions (render.VOCAB)
         if (MainRec.Lex is { } lex && lex.Set.Count > 0) Render.Vocab = lex.Set;
         RecHi = Routed?.Hi ?? 0;

@@ -60,7 +60,7 @@ public sealed class PageTypeTests
     public void ClassifyingLeavesTheReadingUnchanged(string doc)
     {
         string models = TestData.RequireModels();
-        Converter Classifying() => new(models, new MynaOcrOptions { Provider = new ReplayModels(doc, models), Threads = 1, ClassifyPages = true, KeepImages = true });
+        Converter Classifying() => new(models, new MynaOcrOptions { Provider = new ReplayModels(doc, models), Threads = 1, ClassifyPages = true, KeepImages = true, Reference = true });
         Converter conv = Classifying();
         Assert.NotNull(conv.PageType);
         var diffs = PipelineParityTests.Compare(doc, conv);

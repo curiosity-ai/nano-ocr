@@ -67,6 +67,8 @@ options that are not Python's:
   --classify         classify each page (printed / table / handwritten / photo) and print the verdict
   --no-sideways      do not read a large inked region the upright reading left empty again turned a quarter turn
                      (the sideways fallback is on by default; off, every output equals Python's)
+  --reference        read exactly as the Python pipeline reads (the library's speed settings off)
+  --tune NAME=VALUE  one speed setting (batch, batch-width, hw-conf, hw-lexskip; see ReadingTuning)
   --sequential       read the inputs one page at a time with every thread on the page (by default several pages are
                      read at once, a thread each; the outputs are the same)
 
@@ -80,7 +82,8 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         public string? Models;
         public string Out = ".";
         public bool Json, Html, Md, Overlay, Pdf;
-        public bool NoMath, KeepFurniture, Classify, NoSideways, Sequential;
+        public bool NoMath, KeepFurniture, Classify, NoSideways, Sequential, Reference;
+        public ReadingTuning Tuning = ReadingTuning.Default;
         public MarkdownOptions Markdown = MarkdownOptions.Default;
         public int Pages;
         public int Threads = 4;
@@ -133,6 +136,11 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--classify": a.Classify = true; break;
                 case "--no-sideways": a.NoSideways = true; break;
                 case "--sequential": a.Sequential = true; break;
+                case "--reference": a.Reference = true; break;
+                case "--tune":
+                    if (Tune(a.Tuning, Next()) is not { } tn) return Error("argument --tune: expected NAME=VALUE (batch, batch-width, hw-conf, hw-lexskip)");
+                    a.Tuning = tn;
+                    break;
                 case "--models" or "--model-dir": a.Models = Next() ?? (string?)null; if (a.Models is null) return Error($"argument {s}: expected one argument"); break;
                 case "--out": a.Out = Next() ?? ""; if (a.Out.Length == 0) return Error("argument --out: expected one argument"); break;
                 case "--pages":
@@ -161,7 +169,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
             ocr = new MynaOCR(new MynaOcrOptions
             {
                 ModelDir = a.Models, Threads = a.Threads, Math = !a.NoMath, ClassifyPages = a.Classify, SidewaysFallback = !a.NoSideways,
-                Markdown = a.Markdown, KeepFurniture = a.KeepFurniture,
+                Markdown = a.Markdown, KeepFurniture = a.KeepFurniture, Reference = a.Reference, Tuning = a.Tuning,
             });
         }
         catch (InvalidOperationException e)
@@ -363,7 +371,8 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
     {
         string? models = null;
         int threads = 1, runs = 3;
-        bool math = true, classify = false, sideways = true, many = false;
+        bool math = true, classify = false, sideways = true, many = false, reference = false;
+        ReadingTuning tuning = ReadingTuning.Default;
         var files = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -376,12 +385,14 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--classify": classify = true; break;
                 case "--no-sideways": sideways = false; break;
                 case "--many": many = true; break;
+                case "--reference": reference = true; break;
+                case "--tune": tuning = Tune(tuning, args[++i]) ?? throw new ArgumentException("--tune NAME=VALUE"); break;
                 default: files.Add(args[i]); break;
             }
         }
 
         if (files.Count == 0) return Error("bench: FILES are required");
-        var ocr = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, Math = math, ClassifyPages = classify, SidewaysFallback = sideways });
+        var ocr = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, Math = math, ClassifyPages = classify, SidewaysFallback = sideways, Reference = reference, Tuning = tuning });
         if (many)
         {
             // throughput: all files through ConvertMany (pages read concurrently), best of R after an untimed pass
@@ -424,6 +435,23 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         Console.WriteLine($"TOTAL\t{best.Values.Sum():F0}");
         Console.WriteLine("stages(last run, ms): " + string.Join(", ", stages.Select(kv => $"{kv.Key}: {kv.Value:F0}")));
         return 0;
+    }
+
+    /// <summary><c>--tune NAME=VALUE</c>: one setting of <see cref="ReadingTuning"/> changed, or null.</summary>
+    private static ReadingTuning? Tune(ReadingTuning t, string? arg)
+    {
+        if (arg is null || arg.Split('=', 2) is not [string name, string value]) return null;
+        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)) return null;
+        return name switch
+        {
+            "batch" => t with { RecognizerBatch = (int)v },
+            "batch-width" => t with { RecognizerBatchWidth = (int)v },
+            "hw-conf" => t with { HandwritingConfidence = v },
+            "hw-lexskip" => t with { HandwritingLexiconSkip = v },
+            "hw-page" => t with { HandwritingPageShare = v },
+            "hw-page-conf" => t with { HandwritingPageConfidence = v },
+            _ => null,
+        };
     }
 
     // ----------------------------------------------------------------- download
