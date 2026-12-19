@@ -43,6 +43,51 @@ public static class Parallelism
         }
     }
 
+    /// <summary>Sets the scoped options directly and returns the previous ones (for <see cref="WorkTeam"/>'s helpers).</summary>
+    internal static ParallelOptions? SetScoped(ParallelOptions? options)
+    {
+        ParallelOptions? previous = Scoped.Value;
+        Scoped.Value = options;
+        return previous;
+    }
+
+    /// <summary>
+    /// <c>Parallel.For(0, count, Options, body)</c>, on <see cref="WorkTeam"/> when it is free: its helpers spin
+    /// between regions, so a short region does not wait for parked thread-pool workers to wake. Falls back to
+    /// <see cref="Parallel.For(int, int, ParallelOptions, Action{int})"/> when the team is busy (a nested region, a
+    /// concurrent job) or the degree is unbounded.
+    /// </summary>
+    public static void ForEach(int count, Action<int> body)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        ParallelOptions options = Options;
+        int workers = options.MaxDegreeOfParallelism;
+        if (workers != -1)
+        {
+            workers = Math.Min(workers, count);
+            if (workers <= 1)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    body(i);
+                }
+
+                return;
+            }
+
+            if (WorkTeam.TryRun(count, workers, options, body))
+            {
+                return;
+            }
+        }
+
+        Parallel.For(0, count, options, body);
+    }
+
     /// <summary>Makes <paramref name="options"/> the kernels' options until the scope is disposed.</summary>
     public static Scope Use(ParallelOptions? options) => new(options);
 
@@ -113,7 +158,7 @@ public static class Parallelism
     private static void ForChunks(int count, int chunks, Action<int, int> body)
     {
         int size = (count + chunks - 1) / chunks;
-        Parallel.For(0, chunks, Options, c =>
+        ForEach(chunks, c =>
         {
             int start = c * size;
             int end = Math.Min(count, start + size);

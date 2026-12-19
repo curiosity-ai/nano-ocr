@@ -196,7 +196,7 @@ public static unsafe class Gemm
             int chunks = Math.Min(workers * 4, Math.Max(1, n / step));
             int size = ((n + chunks - 1) / chunks + step - 1) / step * step;
             chunks = (n + size - 1) / size;
-            Parallel.For(0, chunks, Parallelism.Options, ci =>
+            Parallelism.ForEach(chunks, ci =>
             {
                 int j0 = ci * size;
                 int j1 = Math.Min(n, j0 + size);
@@ -209,7 +209,7 @@ public static unsafe class Gemm
             int chunks = Math.Min(workers * 4, Math.Max(1, m / mr));
             int size = ((m + chunks - 1) / chunks + mr - 1) / mr * mr;
             chunks = (m + size - 1) / size;
-            Parallel.For(0, chunks, Parallelism.Options, ci =>
+            Parallelism.ForEach(chunks, ci =>
             {
                 int i0 = ci * size;
                 int i1 = Math.Min(m, i0 + size);

@@ -324,20 +324,21 @@ internal static partial class Operators
             return;
         }
 
-        Parallel.For(0, jobs, Parallelism.Options,
-            () => pointwise ? null : ArrayPool<float>.Shared.Rent(k * tile),
-            (j, _, col) =>
+        // Groups of jobs, a few per worker, each with its own column buffer.
+        int groups = Math.Min(jobs, workers * 4);
+        Parallelism.ForEach(groups, gi =>
+        {
+            float[]? col = pointwise ? null : ArrayPool<float>.Shared.Rent(k * tile);
+            for (int j = (int)((long)jobs * gi / groups), end = (int)((long)jobs * (gi + 1) / groups); j < end; j++)
             {
                 RunJob(j, col);
-                return col;
-            },
-            col =>
+            }
+
+            if (col is not null)
             {
-                if (col is not null)
-                {
-                    ArrayPool<float>.Shared.Return(col);
-                }
-            });
+                ArrayPool<float>.Shared.Return(col);
+            }
+        });
     }
 
     /// <summary>
