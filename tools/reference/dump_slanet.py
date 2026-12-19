@@ -37,7 +37,7 @@ def main():
     ap.add_argument("docs", nargs="*")
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "slanet"))
     ap.add_argument("--onnx", default=os.path.join(DOTNET, "src", "NanoOcr.Models", "SlaNet", "slanet_plus.onnx"))
-    ap.add_argument("--models", default=os.environ.get("NANO_MODELS", "/home/user/models/myna"))
+    ap.add_argument("--models", default=(os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "src", "NanoOcr.Models", "Models")))
     ap.add_argument("--crops", default=None)
     ap.add_argument("--threads", type=int, default=4)
     a = ap.parse_args()

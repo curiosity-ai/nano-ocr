@@ -19,7 +19,7 @@ DOTNET = os.path.normpath(os.path.join(HERE, "..", ".."))
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "src", "NanoOcr.Models", "Models"))
     ap.add_argument("--trace", default=os.path.join(DOTNET, "tests", "fixtures", "trace"))
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "bench"))
     ap.add_argument("--runs", type=int, default=7)

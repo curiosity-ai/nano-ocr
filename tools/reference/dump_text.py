@@ -464,7 +464,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "text"))
     ap.add_argument("--data", default=os.path.join(DOTNET, "tests", "data"))
-    ap.add_argument("--models", default=os.environ.get("NANO_MODELS", "/home/user/models/myna"))
+    ap.add_argument("--models", default=(os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "src", "NanoOcr.Models", "Models")))
     a = ap.parse_args()
     from myna_ocr.route import RoutedRecognizer
     lex = RoutedRecognizer(a.models, 1).main.lex

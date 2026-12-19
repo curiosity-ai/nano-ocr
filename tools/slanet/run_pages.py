@@ -11,7 +11,7 @@ import myna_slanet as MS
 ap = argparse.ArgumentParser()
 ap.add_argument("files", nargs="+")
 ap.add_argument("--out", required=True)
-ap.add_argument("--models", default="/home/user/models/myna")
+ap.add_argument("--models", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src", "NanoOcr.Models", "Models"))
 ap.add_argument("--merge", default="none")
 ap.add_argument("--pad", type=float, default=0.5)
 ap.add_argument("--threads", type=int, default=4)

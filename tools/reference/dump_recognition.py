@@ -31,7 +31,7 @@ def _arr(v):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
-    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or "/home/user/models/myna")
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "src", "NanoOcr.Models", "Models"))
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "recognition"))
     a = ap.parse_args()
     data = os.path.join(DOTNET, "tests", "data")

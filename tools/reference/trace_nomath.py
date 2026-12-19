@@ -19,7 +19,7 @@ MATH = {"formdet.onnx", "mathenc.onnx", "mathdec.onnx", "glyphtree_mt.onnx", "gl
 
 def main():
     args = sys.argv[1:]
-    models = os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna")
+    models = os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "src", "NanoOcr.Models", "Models")
     if "--models" in args:
         i = args.index("--models")
         models = args[i + 1]

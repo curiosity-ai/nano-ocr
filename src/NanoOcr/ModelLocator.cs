@@ -48,10 +48,9 @@ public static class ModelLocator
         Assembly? asm = ModelsAssemblyOrNull();
         if (asm is null) return null;
         string[] names = [.. asm.GetManifestResourceNames().Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
-        // slanet_plus.onnx is embedded whatever the build had; the model folder is there when det.onnx is
         if (!names.Contains(ResourcePrefix + "det.onnx", StringComparer.Ordinal))
-            throw new InvalidOperationException($"{ModelsAssembly} holds no models (it was built without a model folder): set " +
-                                                "NanoOcrOptions.ModelDir / --models; `nano-ocr download --models DIR` fetches the released folder");
+            throw new InvalidOperationException($"{ModelsAssembly} is incomplete (no det.onnx): set NanoOcrOptions.ModelDir / --models; " +
+                                                "`nano-ocr download --models DIR` fetches the released folder");
 
         // The folder is named after what the package holds: its version and every file's name and length.
         var key = new System.Text.StringBuilder(asm.GetName().Version?.ToString() ?? "0");

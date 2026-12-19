@@ -233,7 +233,7 @@ for _n, _k in [("_list_table", "html"), ("_table_columns", "html"), ("_sparse_ta
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
-    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "src", "NanoOcr.Models", "Models"))
     ap.add_argument("--data", default=os.environ.get("NANO_DOCUMENTS") or os.path.join(DOTNET, "tests", "data"))
     ap.add_argument("--out", default=os.path.join(os.environ.get("NANO_FIXTURES") or os.path.join(DOTNET, "tests", "fixtures"), "layout"))
     a = ap.parse_args()
