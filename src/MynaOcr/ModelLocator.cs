@@ -49,7 +49,8 @@ public static class ModelLocator
         if (asm is null) return null;
         string[] names = [.. asm.GetManifestResourceNames().Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
         if (names.Length == 0)
-            throw new InvalidOperationException($"{ModelsAssembly} holds no models: it was built without a model folder (see its README)");
+            throw new InvalidOperationException($"{ModelsAssembly} holds no models (it was built without a model folder): set " +
+                                                "MynaOcrOptions.ModelDir / --models; `myna-ocr download --models DIR` fetches the released folder");
 
         // The folder is named after what the package holds: its version and every file's name and length.
         var key = new System.Text.StringBuilder(asm.GetName().Version?.ToString() ?? "0");

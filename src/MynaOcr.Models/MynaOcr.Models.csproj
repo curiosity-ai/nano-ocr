@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    MynaOCR.Models: the released Myna OCR model folder (Hugging Face greasebird/myna-ocr, Apache-2.0) embedded as
+    resources named "MynaOcr.Models/<file>", which MynaOcr's ModelLocator extracts once to a cache folder when no
+    ModelDir is given. The weights are not in git: the folder is read at build time from $(MynaModelsDir), by default
+    dotnet/models (git-ignored), which the CLI's download command fills (the pipeline does that before packing). Built without it, the assembly holds no models and packing fails.
+  -->
+  <PropertyGroup>
+    <AssemblyName>MynaOcr.Models</AssemblyName>
+    <RootNamespace>MynaOcr.Models</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackageId>MynaOCR.Models</PackageId>
+    <Title>MynaOCR.Models</Title>
+    <Description>The Myna OCR model folder (greasebird/myna-ocr: detector, recognizers, layout, tables, math, lexicons; Apache-2.0) embedded for MynaOCR, so no model download or folder is needed.</Description>
+    <PackageTags>$(PackageTags);models</PackageTags>
+    <IncludeSymbols>false</IncludeSymbols>
+    <MynaModelsDir Condition="'$(MynaModelsDir)' == ''">$(MSBuildThisFileDirectory)../../models</MynaModelsDir>
+    <!-- resources only: no code, so no documentation file either -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- referencing the models package brings the library -->
+    <ProjectReference Include="../MynaOcr/MynaOcr.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <MynaModelFile Include="$(MynaModelsDir)/*" Exclude="$(MynaModelsDir)/.*" />
+    <EmbeddedResource Include="@(MynaModelFile)" LogicalName="MynaOcr.Models/%(Filename)%(Extension)" WithCulture="false" />
+    <!-- the model folder's licence, notice and data statement travel with the weights -->
+    <None Include="$(MynaModelsDir)/LICENSE;$(MynaModelsDir)/NOTICE;$(MynaModelsDir)/DATA.md" Condition="Exists('$(MynaModelsDir)/LICENSE')"
+          Pack="true" PackagePath="models/" Visible="false" />
+    <None Include="buildTransitive/MynaOCR.Models.targets" Pack="true" PackagePath="buildTransitive/" />
+  </ItemGroup>
+
+  <Target Name="MynaModelsCheck" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(MynaModelsDir)/det.onnx')"
+           Text="MynaOCR.Models: no model folder at $(MynaModelsDir) (run `myna-ocr download --models $(MynaModelsDir)` or pass -p:MynaModelsDir=DIR)" />
+  </Target>
+</Project>

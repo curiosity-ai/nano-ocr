@@ -2,3 +2,4 @@ tests/fixtures/
 bin/
 obj/
 artifacts/
+models/

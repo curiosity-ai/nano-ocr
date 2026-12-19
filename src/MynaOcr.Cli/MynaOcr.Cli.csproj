@@ -3,9 +3,24 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>myna-ocr</AssemblyName>
     <RootNamespace>MynaOcr.Cli</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>myna-ocr</ToolCommandName>
+    <PackageId>MynaOCR.Cli</PackageId>
+    <Title>MynaOCR.Cli</Title>
+    <Description>The myna-ocr command: PDFs and images to reading-order HTML, JSON with boxes, PaddleOCR-style markdown, overlays and searchable PDFs, with the Myna OCR models built in. A pure C# port of Myna OCR.</Description>
+    <!-- A RID-specific tool, as NanoOCR's: `dotnet pack` writes one MynaOCR.Cli.<rid> package per runtime, each with only
+         that platform's PDFium and SkiaSharp, and a small MynaOCR.Cli pointer package `dotnet tool install` resolves.
+         Framework-dependent, so the JIT compiles the kernels for the machine they run on. -->
+    <RuntimeIdentifiers>win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <SelfContained>false</SelfContained>
+    <!-- a short-lived process: compile optimised up front instead of tiering -->
     <TieredCompilation>false</TieredCompilation>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../MynaOcr/MynaOcr.csproj" />
+    <!-- the models, so the tool needs no download (when built without a model folder it needs a model folder) -->
+    <ProjectReference Include="../MynaOcr.Models/MynaOcr.Models.csproj" />
   </ItemGroup>
 </Project>

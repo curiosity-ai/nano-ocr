@@ -98,3 +98,12 @@ opencv 4.14, pypdfium2 4.30, onnxruntime 1.32). Models: `/home/user/models/myna`
 for large buffers (pooled buffers are not zeroed), collection expressions, records, pattern matching,
 `System.Numerics.Tensors.TensorPrimitives` / `Vector<T>` / `Vector256/512` where a loop is hot. Native-AOT compatible:
 no reflection, JSON through a source-generated `JsonSerializerContext`. The library reads no environment variables.
+
+## Extensions that are not Python's
+
+Everything the Python package does not do lives behind `MynaOcrOptions` (`Math`, `ClassifyPages`, `KeepImages`,
+`SidewaysFallback`, `Markdown`, `KeepFurniture`) and is validated against its own reference (README, *Validation*). An
+extension may be on by default only when it leaves every corpus page byte-identical to Python and changes no model run
+(`SidewaysTests.CorpusUnchanged` proves that by replay for the sideways fallback); the HTML and JSON stay Python's, and
+the markdown is rendered from the same block texts as the HTML. Code ported from NanoOCR (`Output/Markdown/`, `Routing/`)
+names its origin in a comment.

@@ -4,35 +4,88 @@ A pure C# (.NET 11) port of the Myna OCR pipeline (`myna_ocr/`, Python package 1
 image areas, hybrid pages) and images (PNG, JPEG, TIFF incl. multi-page, ...) to reading-order HTML and JSON with boxes,
 with layout, tables, math (text layer and scans), 26 scripts and strike / underline marks. It runs the released model
 folder ([`greasebird/myna-ocr`](https://huggingface.co/greasebird/myna-ocr), 21 models) with its own ONNX interpreter:
-no ONNX Runtime, no OpenCV. SkiaSharp decodes images; PDFium (native) reads PDFs. Porting rules: [PORTING.md](PORTING.md).
+no ONNX Runtime, no OpenCV. SkiaSharp decodes images; PDFium (native) reads PDFs. Porting rules: [PORTING.md](https://github.com/theolivenbaum/myna-ocr/blob/main/dotnet/PORTING.md).
+
+Beyond the Python pipeline it writes PaddleOCR-style markdown (the format NanoOCR and the PaddleOCR-VL port write), can
+skip formula reading, classifies pages with NanoOCR's page-type model for routing, and reads tables printed a quarter turn
+on scanned pages. Packages:
+
+| Package | What it is |
+| --- | --- |
+| `MynaOCR` | the library (native: SkiaSharp, PDFium) |
+| `MynaOCR.Models` | the released model folder embedded (53 MB); reference it and no model folder or download is needed |
+| `MynaOCR.Cli` | the `myna-ocr` .NET tool (`dotnet tool install -g MynaOCR.Cli`), models built in |
 
 ## Use
 
 ```csharp
 using MynaOcr;
 
-var ocr = new MynaOCR("myna_models", threads: 4);
+// models: the MynaOCR.Models package when referenced, or ModelDir = a folder from `myna-ocr download`
+var ocr = new MynaOCR(new MynaOcrOptions { Threads = 4 });
 foreach (OcrPage p in ocr.Convert("paper.pdf"))
 {
-    File.WriteAllText($"p{p.Index}.html", p.Html);   // reading-order HTML
-    File.WriteAllText($"p{p.Index}.json", p.Json);   // export.page_json: blocks, lines, words, boxes in px / 0..1 / pt
+    File.WriteAllText($"p{p.Index}.md", p.Markdown);   // PaddleOCR-style markdown
+    File.WriteAllText($"p{p.Index}.html", p.Html);     // reading-order HTML (Python's)
+    File.WriteAllText($"p{p.Index}.json", p.Json);     // export.page_json: blocks, lines, words, boxes in px / 0..1 / pt
 }
 ```
 
 `OcrPage.Page` holds the segments and the blocks (label, box, reading order, table HTML). `MynaOCR.Converter` is the port
-of `pipeline.Converter` (`Convert`, `PageFromPdf`, `PageFromImage`, `OcrSegments`, `Orient`, the model components).
-Every Python option is fixed at its default; the library reads no environment variables.
+of `pipeline.Converter` (`Convert`, `PageFromPdf`, `PageFromImage`, `OcrSegments`, `Orient`, the model components). Every
+Python option is fixed at its default; the library reads no environment variables. `MynaOcrOptions` (configuration in
+code) holds what is not Python's:
+
+| Option | Default | |
+| --- | --- | --- |
+| `ModelDir` / `ModelCacheDir` | null | the model folder; null: the embedded models, extracted once to `%LOCALAPPDATA%/MynaOCR/models/<hash>` (or `ModelCacheDir`); neither: an error that says how to get them |
+| `Threads` | all cores | kernel threads per page |
+| `Math` | true | false: no formula reading (MathV1 on scans, GlyphTree on the text layer); the page is read exactly as Python reads it with `formdet` / `mathenc` / `mathdec` / `glyphtree_mt` absent |
+| `Markdown` | PaddleOCR style | `Pretty`, `DocTitle` (on), `TitleLevels`, `MergeTables` (off): PaddleOCR's `MarkdownConverter`, `AssignTitleLevels`, `MergeTablesAcrossPages` |
+| `KeepFurniture` | false | keep headers, footers and page numbers in the markdown |
+| `ClassifyPages` / `KeepImages` | false | NanoOCR's page-type model on each upright page (`Page.Type`), the page image on `Page.Image`, for `PageRouter` |
+| `SidewaysFallback` | true | read a large unread inked region of a scanned page a quarter turn (below) |
+
+**Markdown.** `Output/Markdown` is NanoOCR's port of PaddleX's markdown (itself following PaddleOcrSharp). Myna's labels
+map onto PaddleOCR's: `heading` → `paragraph_title` (numbering decides the depth; the opening heading clearly larger than
+the others → `doc_title`), `caption` → `table_title` (centred), `table` → one-line HTML table (every cell a `<td>`,
+spans kept, PaddleOCR's styles), `equation` → display formula (`$$…$$`), `page_furniture` → header / footer (dropped
+unless kept), everything else → text. Each block's text is the text the HTML shows (same joins, hyphenation, clean-up), so
+the two say the same words in the same order; `MarkdownTests` checks that on every corpus page.
+
+**Routing.** With `ClassifyPages`, `PageClassifier` sorts pages into printed / table / handwritten / photo / mixed from the
+model's verdict checked against the reading, and `PageRouter<TOutput>` hands each page to the engine registered for its
+category (Myna for print, PaddleOCR-VL for tables and handwriting, say):
+
+```csharp
+var myna = new MynaOCR(new MynaOcrOptions { ClassifyPages = true, KeepImages = true });
+var router = new PageRouter<string>(myna)
+    .When(PageCategory.PrintedText, page => page.Ocr.Markdown)
+    .When(PageCategory.TableOrComplex, page => paddle.Parse(page.Image!))
+    .Otherwise(page => page.Ocr.Markdown);
+```
+
+**Sideways fallback.** Myna turns a scanned page as a whole. A page with an upright running head and a table printed a
+quarter turn is read upright, and the table comes out as noise. When the upright reading leaves a large inked region no
+line covers (4% of the page's cells, a box of 15% of the page), the region is probed a quarter turn each way with
+`orient`'s recognizer-confidence test; if one direction reads at 0.8 and 0.15 better than upright, the region is read and
+laid out in that frame, its blocks mapped back and placed where the region sits, and the upright noise it covered dropped.
+It changes none of the 20 corpus pages (replay proves it does not even probe one); on the 51-page OmniDocBench sample it
+changes one page, the sideways table, which it reads (TEDS of the sample 0.557 → 0.577, English recall 0.944 → 0.982).
 
 ## Command line
 
 ```
 myna-ocr download [--models DIR]                      # the released model folder from Hugging Face
-myna-ocr INPUT [INPUT ...] --models DIR [--out DIR] [--json] [--html] [--overlay] [--pdf] [--pages N] [--threads 4] [--dpi 300]
-myna-ocr bench FILES --models DIR [--threads N] [--runs R]
+myna-ocr INPUT [INPUT ...] [--models DIR] [--out DIR] [--json] [--html] [--md] [--overlay] [--pdf] [--format md|html|json]
+         [--pages N] [--threads 4] [--dpi 300] [--no-math] [--keep-furniture] [--plain] [--merge-tables] [--title-levels]
+         [--no-doc-title] [--classify] [--no-sideways]
+myna-ocr classify FILES [--models DIR] [--no-model]   # each page's category and the page-type probabilities
+myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways]
 ```
 
-The same options and outputs as `python -m myna_ocr.cli`: `<name>.json`, `<name>.html`, `<name>.p<k>.png` overlays and
-`<name>.searchable.pdf`.
+The same outputs as `python -m myna_ocr.cli` (`<name>.json`, `<name>.html`, `<name>.p<k>.png` overlays and
+`<name>.searchable.pdf`) plus `<name>.md`; without any of the output switches all five are written.
 
 ## Validation
 
@@ -46,6 +99,31 @@ skip without them). The acceptance test is `PipelineParityTests`: all 15 documen
   the 4th-decimal rounding boundary (`multipage_g4`, 0.98405918 vs 0.98404692).
 
 The CLI's `.json`, `.html` and `.searchable.pdf` are byte-identical to Python's CLI, and the overlays pixel-identical.
+
+What is not Python's is tested against its own reference:
+
+- `MathSwitchTests`: `Math = false` against Python run with the formula models removed from the model folder
+  (`tools/reference/trace_nomath.py`), replay and interpreter, all 15 documents: byte-identical (the interpreter with the
+  same `multipage_g4` confidence note). Time saved (corpus, 4 threads, best of 3, two interleaved rounds): 7.4-7.9 s →
+  6.2-6.6 s for the 20 pages; `arxiv_math` 737-829 → 477-513 ms, `page_math` 304-316 → 115 ms, `synth_formula`
+  416-445 → 223-232 ms, and 10-30% on scans without formulas (the formula detector runs on every scanned page).
+- `PageTypeTests`: the page-type input byte-identical to NanoOCR's `pagetype_input.letterbox` (OpenCV INTER_AREA) and the
+  probabilities within 1.7e-5 of ONNX Runtime on all 20 corpus pages (`tools/reference/dump_pagetype.py`); against
+  NanoOCR's own C# classifier on the same page images, inputs and probabilities are bit-identical. Classifying leaves the
+  reading unchanged.
+- `MarkdownTests`: NanoOCR's markdown tests, Myna's label mapping and table conversion, and the HTML-vs-markdown text
+  check on every corpus page.
+- `SidewaysTests`: the corpus by replay with the fallback on, and `tests/sideways/synth_sideways.png`
+  (`tools/corpus/make_sideways.py`): read upright, its table is noise (as in Python); with the fallback, the table with all
+  its rows, its caption and its note, in reading order.
+
+## Packaging
+
+`.devops/azure-pipelines.yml` (repository root) publishes on `main`: CalVer `yy.M.<buildId % 65536>`, the
+`nuget-curiosity-org` service connection. The weights are not in git: the pipeline runs `myna-ocr download --models
+dotnet/models` and packs `MynaOCR.Models` from that folder (`-p:MynaModelsDir=DIR`; packing fails without it, building
+does not). Locally: `myna-ocr download --models dotnet/models`, then `dotnet pack src/MynaOcr.Models -c Release`. The
+models package keeps the model folder's `LICENSE`, `NOTICE` and `DATA.md` under `models/`.
 
 ```
 dotnet build MynaOcr.slnx -c Release
