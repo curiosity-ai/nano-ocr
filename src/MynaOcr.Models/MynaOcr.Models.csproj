@@ -6,6 +6,9 @@
     dotnet/models (git-ignored), which the CLI's download command fills (the pipeline does that before packing). Built without it, the assembly holds no models and packing fails.
   -->
   <PropertyGroup>
+    <!-- X-Ray.Content and other consumers are on .NET 10: ship both (Directory.Build.props sets net11.0 for the rest). -->
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <AssemblyName>MynaOcr.Models</AssemblyName>
     <RootNamespace>MynaOcr.Models</RootNamespace>
     <IsPackable>true</IsPackable>

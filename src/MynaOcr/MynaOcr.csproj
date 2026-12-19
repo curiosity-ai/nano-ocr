@@ -1,5 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <!-- X-Ray.Content and other consumers are on .NET 10: ship both (Directory.Build.props sets net11.0 for the rest). -->
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <RootNamespace>MynaOcr</RootNamespace>
     <AssemblyName>MynaOcr</AssemblyName>
     <IsPackable>true</IsPackable>
