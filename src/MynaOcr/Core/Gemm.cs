@@ -131,9 +131,15 @@ public static unsafe class Gemm
     /// index is the logical column). Each step is one rounded operation, as the element-wise
     /// nodes it replaces compute it. Pointers are <c>float*</c>; zero means absent.
     /// </summary>
-    public readonly struct StripEpilogue(nint bias, nint residual, bool hardSwish, nint mask)
+    public readonly struct StripEpilogue(nint bias, nint residual, bool hardSwish, nint mask, nint scale = 0, bool relu = false)
     {
         public nint Bias { get; } = bias;
+
+        /// <summary>Optional <c>float*</c>: multiplies row r by <c>Scale[r]</c> after the bias, before the residual.</summary>
+        public nint Scale { get; } = scale;
+
+        /// <summary><c>max(v, 0)</c> as <c>TensorPrimitives.Max(x, 0f)</c> computes it (NaN kept, −0 to +0), after the residual.</summary>
+        public bool Relu { get; } = relu;
 
         public nint Residual { get; } = residual;
 
@@ -141,7 +147,7 @@ public static unsafe class Gemm
 
         public nint Mask { get; } = mask;
 
-        public bool IsEmpty => Bias == 0 && Residual == 0 && !HardSwish && Mask == 0;
+        public bool IsEmpty => Bias == 0 && Residual == 0 && !HardSwish && Mask == 0 && Scale == 0 && !Relu;
     }
 
     private readonly struct Segments(int len, long bStride, long cStride, nint scale = 0, int scaleStride = 0, StripEpilogue epilogue = default)
@@ -190,7 +196,7 @@ public static unsafe class Gemm
             int chunks = Math.Min(workers * 4, Math.Max(1, n / step));
             int size = ((n + chunks - 1) / chunks + step - 1) / step * step;
             chunks = (n + size - 1) / size;
-            Parallel.For(0, chunks, Parallelism.Options, ci =>
+            Parallelism.ForEach(chunks, ci =>
             {
                 int j0 = ci * size;
                 int j1 = Math.Min(n, j0 + size);
@@ -203,7 +209,7 @@ public static unsafe class Gemm
             int chunks = Math.Min(workers * 4, Math.Max(1, m / mr));
             int size = ((m + chunks - 1) / chunks + mr - 1) / mr * mr;
             chunks = (m + size - 1) / size;
-            Parallel.For(0, chunks, Parallelism.Options, ci =>
+            Parallelism.ForEach(chunks, ci =>
             {
                 int i0 = ci * size;
                 int i1 = Math.Min(m, i0 + size);
@@ -543,7 +549,8 @@ public static unsafe class Gemm
             for (int r = i0; r < i1; r++)
             {
                 long off = (r * (long)ldc) + col;
-                FinishRun(c + off, run, e.Bias == 0 ? 0f : ((float*)e.Bias)[r], e.Bias != 0, e.Residual == 0 ? null : (float*)e.Residual + off, e.HardSwish, mask);
+                FinishRun(c + off, run, e.Bias == 0 ? 0f : ((float*)e.Bias)[r], e.Bias != 0, e.Scale == 0 ? 1f : ((float*)e.Scale)[r], e.Scale != 0,
+                    e.Residual == 0 ? null : (float*)e.Residual + off, e.HardSwish, e.Relu, mask);
             }
 
             q0 += run;
@@ -551,10 +558,11 @@ public static unsafe class Gemm
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void FinishRun(float* p, int n, float bias, bool hasBias, float* residual, bool hardSwish, float* mask)
+    private static void FinishRun(float* p, int n, float bias, bool hasBias, float scale, bool hasScale, float* residual, bool hardSwish, bool relu, float* mask)
     {
         int x = 0;
         var vb = Vector512.Create(bias);
+        var vs = Vector512.Create(scale);
         var sixth = Vector512.Create(1f / 6f);
         var half = Vector512.Create(0.5f);
         for (; x + 16 <= n; x += 16)
@@ -565,6 +573,11 @@ public static unsafe class Gemm
                 v += vb;
             }
 
+            if (hasScale)
+            {
+                v *= vs;
+            }
+
             if (residual != null)
             {
                 v += Vector512.Load(residual + x);
@@ -573,6 +586,12 @@ public static unsafe class Gemm
             if (hardSwish)
             {
                 v *= Vector512.Min(Vector512<float>.One, Vector512.Max(Vector512<float>.Zero, (v * sixth) + half));
+            }
+
+            if (relu)
+            {
+                // Positive or NaN kept, everything else (negatives, ±0) +0.
+                v = Vector512.ConditionalSelect(Vector512.GreaterThan(v, Vector512<float>.Zero) | ~Vector512.Equals(v, v), v, Vector512<float>.Zero);
             }
 
             if (mask != null)
@@ -591,6 +610,11 @@ public static unsafe class Gemm
                 v += bias;
             }
 
+            if (hasScale)
+            {
+                v *= scale;
+            }
+
             if (residual != null)
             {
                 v += residual[x];
@@ -599,6 +623,11 @@ public static unsafe class Gemm
             if (hardSwish)
             {
                 v *= MathF.Min(1f, MathF.Max(0f, (v * (1f / 6f)) + 0.5f));
+            }
+
+            if (relu)
+            {
+                v = v > 0f || float.IsNaN(v) ? v : 0f;
             }
 
             if (mask != null)

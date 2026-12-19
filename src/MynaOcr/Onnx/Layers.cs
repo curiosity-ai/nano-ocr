@@ -15,6 +15,7 @@ internal static partial class Operators
         Tensor? residual = x.Count > 3 ? x[3] : null;
         Tensor? gate = x.Count > 4 ? x[4] : null;
         Tensor? mask = x.Count > 5 ? x[5] : null;
+        Tensor? scale = x.Count > 6 ? x[6] : null;
         string act = node.Str(FusedActivation, "");
         if (input.Rank == 3)
         {
@@ -67,30 +68,12 @@ internal static partial class Operators
             throw new NotSupportedException($"Rank-{input.Rank} convolutions are not implemented.");
         }
 
-        int n = input.Shape[0], c = input.Shape[1], h = input.Shape[2], w = input.Shape[3];
+        int n = input.Shape[0], c = input.Shape[1];
         int m = weight.Shape[0], cg = weight.Shape[1], kh = weight.Shape[2], kw = weight.Shape[3];
         int group = (int)node.Int("group", 1);
-        long[] strides = node.Ints("strides") ?? [1, 1];
-        long[] dil = node.Ints("dilations") ?? [1, 1];
-        long[] pads = node.Ints("pads") ?? [0, 0, 0, 0];
-        string autoPad = node.Str("auto_pad", "NOTSET");
-        int sh = (int)strides[0], sw = (int)strides[1], dh = (int)dil[0], dw = (int)dil[1];
-        int pt = (int)pads[0], pl = (int)pads[1], pb = (int)pads[2], pr = (int)pads[3];
-        if (autoPad is "SAME_UPPER" or "SAME_LOWER")
-        {
-            int oh0 = (h + sh - 1) / sh, ow0 = (w + sw - 1) / sw;
-            int padH = Math.Max(0, ((oh0 - 1) * sh) + ((kh - 1) * dh) + 1 - h);
-            int padW = Math.Max(0, ((ow0 - 1) * sw) + ((kw - 1) * dw) + 1 - w);
-            pt = autoPad == "SAME_UPPER" ? padH / 2 : padH - (padH / 2);
-            pb = padH - pt;
-            pl = autoPad == "SAME_UPPER" ? padW / 2 : padW - (padW / 2);
-            pr = padW - pl;
-        }
-
-        int oh = ((h + pt + pb - (dh * (kh - 1)) - 1) / sh) + 1;
-        int ow = ((w + pl + pr - (dw * (kw - 1)) - 1) / sw) + 1;
+        ConvParams p = Geometry(node, input.Shape, weight.Shape);
+        int oh = p.Oh, ow = p.Ow;
         Tensor output = Tensor.Float([n, m, oh, ow]);
-        var p = new ConvParams(c, h, w, m, cg, kh, kw, sh, sw, dh, dw, pt, pl, oh, ow, group);
         float[]? b = bias?.FloatArray;
 
         // Whatever has a shape the fused paths do not cover is applied as the unfused node
@@ -110,10 +93,18 @@ internal static partial class Operators
             input = gated;
         }
 
-        var epilogue = new Epilogue(fuseResidual ? residual!.FloatArray : null, activation, fuseMask ? mask!.FloatArray : null, m, oh * ow);
-        if (group == c && cg == 1 && m % c == 0 && (m == c || kh * kw <= 25))
+        var epilogue = new Epilogue(fuseResidual ? residual!.FloatArray : null, activation, fuseMask ? mask!.FloatArray : null, m, oh * ow, scale?.FloatArray);
+        if (c == 1 && m > 1 && UsesDirectConv(p))
+        {
+            DirectConv(input.FloatArray, weight.FloatArray, b, output.FloatArray, n, p, epilogue);
+        }
+        else if (group == c && cg == 1 && m % c == 0 && (m == c || kh * kw <= 25))
         {
             Depthwise(input.FloatArray, weight.FloatArray, b, output.FloatArray, n, p, epilogue);
+        }
+        else if (!fuseGate && UsesDirectConv(p))
+        {
+            DirectConv(input.FloatArray, weight.FloatArray, b, output.FloatArray, n, p, epilogue);
         }
         else
         {
@@ -145,6 +136,34 @@ internal static partial class Operators
         return output;
     }
 
+    /// <summary>A 2-D convolution's geometry: input <c>[N, C, H, W]</c>, weights <c>[M, C/group, kh, kw]</c>, the node's attributes.</summary>
+    internal static ConvParams Geometry(OnnxNode node, int[] inShape, int[] wShape)
+    {
+        int c = inShape[1], h = inShape[2], w = inShape[3];
+        int m = wShape[0], cg = wShape[1], kh = wShape[2], kw = wShape[3];
+        int group = (int)node.Int("group", 1);
+        long[] strides = node.Ints("strides") ?? [1, 1];
+        long[] dil = node.Ints("dilations") ?? [1, 1];
+        long[] pads = node.Ints("pads") ?? [0, 0, 0, 0];
+        string autoPad = node.Str("auto_pad", "NOTSET");
+        int sh = (int)strides[0], sw = (int)strides[1], dh = (int)dil[0], dw = (int)dil[1];
+        int pt = (int)pads[0], pl = (int)pads[1], pb = (int)pads[2], pr = (int)pads[3];
+        if (autoPad is "SAME_UPPER" or "SAME_LOWER")
+        {
+            int oh0 = (h + sh - 1) / sh, ow0 = (w + sw - 1) / sw;
+            int padH = Math.Max(0, ((oh0 - 1) * sh) + ((kh - 1) * dh) + 1 - h);
+            int padW = Math.Max(0, ((ow0 - 1) * sw) + ((kw - 1) * dw) + 1 - w);
+            pt = autoPad == "SAME_UPPER" ? padH / 2 : padH - (padH / 2);
+            pb = padH - pt;
+            pl = autoPad == "SAME_UPPER" ? padW / 2 : padW - (padW / 2);
+            pr = padW - pl;
+        }
+
+        int oh = ((h + pt + pb - (dh * (kh - 1)) - 1) / sh) + 1;
+        int ow = ((w + pl + pr - (dw * (kw - 1)) - 1) / sw) + 1;
+        return new ConvParams(c, h, w, m, cg, kh, kw, sh, sw, dh, dw, pt, pl, oh, ow, group);
+    }
+
     /// <summary>Whether <see cref="GroupedGemm"/> will run this convolution as <see cref="PointwiseBatched"/> on the segmented GEMM.</summary>
     private static bool UsesPointwiseBatched(ConvParams p, int n) =>
         Gemm.Wide && p.Group == 1 && n > 1 && p.Oh * p.Ow < 1024
@@ -155,7 +174,8 @@ internal static partial class Operators
     /// activation after it: <c>HardSwish</c>, <c>Relu</c> or <c>Sigmoid</c>. Inputs past the
     /// bias are absorbed element-wise nodes: [3] a residual from an <c>Add</c>, added before the
     /// activation; [4] a gate <c>[N, C, 1]</c> from a <c>Mul</c> on the input; [5] a mask
-    /// <c>[N, 1, T]</c> from a <c>Mul</c> on the output, applied last.
+    /// <c>[N, 1, T]</c> from a <c>Mul</c> on the output, applied last; [6] a constant per-channel
+    /// scale <c>[M, 1(, 1)]</c> from a <c>Mul</c> right after the convolution, applied first.
     /// </summary>
     internal const string FusedActivation = "nanoocr.activation";
 
@@ -175,13 +195,19 @@ internal static partial class Operators
     /// stretch is still in cache: add the residual, then apply the activation — the same
     /// operations, in the same order, as the <c>Add</c> and activation nodes it replaced.
     /// </summary>
-    internal readonly record struct Epilogue(float[]? Residual, Activation Act, float[]? Mask = null, int Channels = 0, int Pixels = 0)
+    internal readonly record struct Epilogue(float[]? Residual, Activation Act, float[]? Mask = null, int Channels = 0, int Pixels = 0, float[]? Scale = null)
     {
-        public bool IsEmpty => Residual is null && Act == Activation.None && Mask is null;
+        public bool IsEmpty => Residual is null && Act == Activation.None && Mask is null && Scale is null;
 
         /// <summary>Applies the epilogue to <paramref name="dst"/>, which starts at <paramref name="offset"/> of the output.</summary>
         public void Apply(Span<float> dst, int offset)
         {
+            if (Scale is not null)
+            {
+                // A stretch never crosses an output row, so it is one channel's.
+                TensorPrimitives.Multiply(dst, Scale[offset / Pixels % Channels], dst);
+            }
+
             if (Residual is not null)
             {
                 TensorPrimitives.Add(dst, Residual.AsSpan(offset, dst.Length), dst);
@@ -298,20 +324,21 @@ internal static partial class Operators
             return;
         }
 
-        Parallel.For(0, jobs, Parallelism.Options,
-            () => pointwise ? null : ArrayPool<float>.Shared.Rent(k * tile),
-            (j, _, col) =>
+        // Groups of jobs, a few per worker, each with its own column buffer.
+        int groups = Math.Min(jobs, workers * 4);
+        Parallelism.ForEach(groups, gi =>
+        {
+            float[]? col = pointwise ? null : ArrayPool<float>.Shared.Rent(k * tile);
+            for (int j = (int)((long)jobs * gi / groups), end = (int)((long)jobs * (gi + 1) / groups); j < end; j++)
             {
                 RunJob(j, col);
-                return col;
-            },
-            col =>
+            }
+
+            if (col is not null)
             {
-                if (col is not null)
-                {
-                    ArrayPool<float>.Shared.Return(col);
-                }
-            });
+                ArrayPool<float>.Shared.Return(col);
+            }
+        });
     }
 
     /// <summary>
@@ -325,19 +352,21 @@ internal static partial class Operators
         int t = p.H * p.W, c = p.C, m = p.M, cols = n * t;
         if (Gemm.Wide)
         {
-            // The product reads the items in place and writes them in place. Bias, residual,
-            // HardSwish and mask are applied to each finished strip inside the product; a ReLU or
-            // sigmoid epilogue (the small squeeze-excite convolutions) runs as a pass afterwards.
-            // Either way: Σ, + bias, + residual, activation, × mask, each rounded once.
-            bool inStrip = epilogue.Act is Activation.None or Activation.HardSwish;
+            // The product reads the items in place and writes them in place. Bias, channel scale,
+            // residual, HardSwish or ReLU and mask are applied to each finished strip inside the
+            // product; a sigmoid epilogue (the small squeeze-excite convolutions) runs as a pass
+            // afterwards. Either way: Σ, + bias, × scale, + residual, activation, × mask, each
+            // rounded once.
+            bool inStrip = epilogue.Act is Activation.None or Activation.HardSwish or Activation.Relu;
             unsafe
             {
                 fixed (float* pb = bias)
                 fixed (float* pr = epilogue.Residual)
                 fixed (float* pm = epilogue.Mask)
+                fixed (float* ps = epilogue.Scale)
                 {
                     var strip = inStrip
-                        ? new Gemm.StripEpilogue((nint)pb, (nint)pr, epilogue.Act == Activation.HardSwish, (nint)pm)
+                        ? new Gemm.StripEpilogue((nint)pb, (nint)pr, epilogue.Act == Activation.HardSwish, (nint)pm, (nint)ps, epilogue.Act == Activation.Relu)
                         : new Gemm.StripEpilogue((nint)pb, 0, false, 0);
                     Gemm.MultiplyBatched(m, t, n, c, weight, c, input, (long)c * t, output, (long)m * t, rowScale: gate is null ? default : gate.AsSpan(0, n * c), epilogue: strip);
                 }
@@ -558,10 +587,13 @@ internal static partial class Operators
         {
             Parallelism.For(inPlanes, work, (s, e) =>
             {
+                // Every plane has the same geometry, so the padding (border columns, padding rows, slack) is the
+                // same zeros each time: clear the scratch once, then copy only each row's in-bounds part.
                 float[] pad = System.Buffers.ArrayPool<float>.Shared.Rent(scratch);
+                pad.AsSpan(0, scratch).Clear();
                 for (int ip = s; ip < e; ip++)
                 {
-                    PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, pad);
+                    PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, pad, 0, hp, bordersZero: true);
                     for (int j = 0; j < mult; j++)
                     {
                         Plane(pad, ip, j, 0, p.Oh);
@@ -581,7 +613,7 @@ internal static partial class Operators
         int bands = (p.Oh + Band - 1) / Band;
         for (int ip = 0; ip < inPlanes; ip++)
         {
-            PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, shared);
+            PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, shared, 0, hp);
             Parallelism.For(bands, work / inPlanes, (s, e) =>
             {
                 for (int band = s; band < e; band++)
@@ -597,43 +629,65 @@ internal static partial class Operators
         System.Buffers.ArrayPool<float>.Shared.Return(shared);
     }
 
-    /// <summary>Copies a plane into the zero-padded, phase-split layout <see cref="Depthwise"/> reads.</summary>
-    private static void PadPhases(ReadOnlySpan<float> src, ConvParams p, int hp, int wq, float[] pad)
+    /// <summary>Copies rows <c>[y0, y1)</c> of a plane's zero-padded, phase-split layout (the one <see cref="Depthwise"/> reads) into <paramref name="pad"/>.</summary>
+    /// <remarks>With <paramref name="bordersZero"/>, the caller guarantees every position outside the input rows' in-bounds parts already holds zero.</remarks>
+    private static void PadPhases(ReadOnlySpan<float> src, ConvParams p, int hp, int wq, Span<float> pad, int y0, int y1, bool bordersZero = false)
     {
         for (int q = 0; q < p.Sw; q++)
         {
-            // Phase q, column j holds padded column j·Sw + q, i.e. input column j·Sw + q - Pl.
-            int off = q - p.Pl;
-            int jlo = off >= 0 ? 0 : (-off + p.Sw - 1) / p.Sw;
-            int jhi = Math.Min(wq, ((p.W - 1 - off) / p.Sw) + 1);
-            for (int y = 0; y < hp; y++)
+            for (int y = y0; y < y1; y++)
             {
-                Span<float> dst = pad.AsSpan((q * hp * wq) + (y * wq), wq);
                 int iy = y - p.Pt;
-                if ((uint)iy >= (uint)p.H || jhi <= jlo)
+                if (bordersZero && (uint)iy >= (uint)p.H)
                 {
-                    dst.Clear();
                     continue;
                 }
 
-                dst[..jlo].Clear();
-                dst[jhi..].Clear();
-                ReadOnlySpan<float> row = src.Slice(iy * p.W, p.W);
-                if (p.Sw == 1)
-                {
-                    row.Slice(jlo + off, jhi - jlo).CopyTo(dst[jlo..]);
-                }
-                else if (p.Sw == 2)
-                {
-                    Deinterleave(row, (2 * jlo) + off, dst.Slice(jlo, jhi - jlo));
-                }
-                else
-                {
-                    for (int j = jlo; j < jhi; j++)
-                    {
-                        dst[j] = row[(j * p.Sw) + off];
-                    }
-                }
+                PadRow((uint)iy >= (uint)p.H ? default : src.Slice(iy * p.W, p.W), p, q, pad.Slice((q * hp * wq) + (y * wq), wq), bordersZero);
+            }
+        }
+    }
+
+    /// <summary>
+    /// One row of phase <paramref name="q"/> of the padded, phase-split layout: column j holds padded column
+    /// <c>j·Sw + q</c>, i.e. input column <c>j·Sw + q − Pl</c>, zero outside the row; an empty
+    /// <paramref name="row"/> is a padding row (all zeros).
+    /// </summary>
+    private static void PadRow(ReadOnlySpan<float> row, ConvParams p, int q, Span<float> dst, bool bordersZero = false)
+    {
+        int wq = dst.Length;
+        int off = q - p.Pl;
+        int jlo = off >= 0 ? 0 : (-off + p.Sw - 1) / p.Sw;
+        int jhi = Math.Min(wq, ((p.W - 1 - off) / p.Sw) + 1);
+        if (row.IsEmpty || jhi <= jlo)
+        {
+            if (!bordersZero)
+            {
+                dst.Clear();
+            }
+
+            return;
+        }
+
+        if (!bordersZero)
+        {
+            dst[..jlo].Clear();
+            dst[jhi..].Clear();
+        }
+
+        if (p.Sw == 1)
+        {
+            row.Slice(jlo + off, jhi - jlo).CopyTo(dst[jlo..]);
+        }
+        else if (p.Sw == 2)
+        {
+            Deinterleave(row, (2 * jlo) + off, dst.Slice(jlo, jhi - jlo));
+        }
+        else
+        {
+            for (int j = jlo; j < jhi; j++)
+            {
+                dst[j] = row[(j * p.Sw) + off];
             }
         }
     }
@@ -669,23 +723,27 @@ internal static partial class Operators
         {
             for (int oy = oy0; oy < oy1; oy++)
             {
-                float* row = src + (oy * p.Sh * wq);
-                float* o = d + (oy * p.Ow);
-                int ox = Gemm.Wide ? DepthwiseRow512(row, tp, wp, nt, bias, o, p.Ow)
-                    : Vector256.IsHardwareAccelerated ? DepthwiseRow256(row, tp, wp, nt, bias, o, p.Ow)
-                    : 0;
-                for (; ox < p.Ow; ox++)
-                {
-                    float acc = bias;
-                    float* r = row + ox;
-                    for (int t = 0; t < nt; t++)
-                    {
-                        acc = MathF.FusedMultiplyAdd(r[tp[t]], wp[t], acc);
-                    }
-
-                    o[ox] = acc;
-                }
+                DepthwiseRow(src + (oy * p.Sh * wq), tp, wp, nt, bias, d + (oy * p.Ow), p.Ow);
             }
+        }
+    }
+
+    /// <summary>One output row of a depthwise filter: bias, then one fused multiply-add per tap, in tap order.</summary>
+    private static unsafe void DepthwiseRow(float* row, int* tp, float* wp, int nt, float bias, float* o, int ow)
+    {
+        int ox = Gemm.Wide ? DepthwiseRow512(row, tp, wp, nt, bias, o, ow)
+            : Vector256.IsHardwareAccelerated ? DepthwiseRow256(row, tp, wp, nt, bias, o, ow)
+            : 0;
+        for (; ox < ow; ox++)
+        {
+            float acc = bias;
+            float* r = row + ox;
+            for (int t = 0; t < nt; t++)
+            {
+                acc = MathF.FusedMultiplyAdd(r[tp[t]], wp[t], acc);
+            }
+
+            o[ox] = acc;
         }
     }
 

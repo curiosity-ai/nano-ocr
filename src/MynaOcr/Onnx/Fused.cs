@@ -12,6 +12,9 @@ internal static partial class Operators
         ["SoftmaxPeak"] = (n, x) => SoftmaxPeak(x[0]!),
         ["ConvSoftmaxPeak"] = (n, x) => ConvSoftmaxPeak(x[0]!, x[1]!, x.Count > 2 ? x[2] : null),
         ["MatMulBias"] = (n, x) => [MatMulBias(x[0]!, x[1]!, x[2]!, n.Str(FusedActivation, "") == "Relu")],
+        ["MatMulSoftmax"] = (n, x) => [MatMulSoftmax(x[0]!, x[1]!, x[2]!, x.Count > 3 ? x[3] : null, n.Str(FusedScaleOp, ""), (int)n.Int("axis", -1),
+            x.Count > 4 ? x[4] : null, x.Count > 5 ? x[5] : null)],
+        ["ConvChain"] = (n, x) => [ConvChain(n, x)],
         ["GatherExpanded"] = (n, x) => [GatherExpanded(x[0]!, x[1]!, x[2]!, (int)n.Int("axis", 0))],
     };
 
