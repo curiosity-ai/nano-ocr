@@ -12,6 +12,8 @@ public class PyUnicodeTests
     {
         using var doc = JsonDocument.Parse(File.ReadAllText(TestData.RequireFixture("unicode/probe.json")));
         Render.Vocab = new HashSet<string> { "cooperation", "co", "operation", "well", "known" };
+        bool cg = Lexicon.CyrillicGreek;
+        Lexicon.CyrillicGreek = false;   // the probe ran without a converter (a loaded L lexicon sets it, process-wide)
         try
         {
             int n = 0;
@@ -47,6 +49,7 @@ public class PyUnicodeTests
         finally
         {
             Render.Vocab = null;
+            Lexicon.CyrillicGreek = cg;
         }
     }
 
