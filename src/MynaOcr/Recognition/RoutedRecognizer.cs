@@ -24,6 +24,7 @@ public sealed class RoutedRecognizer
 
     // per call
     private Probs? _p6, _p3;
+    private IReadOnlyList<InkCrop>? _p6Crops;   // ReadingTuning.LazyExpertRouter: the crops router6 has not seen yet
     private double[] _q = [];
     private HashSet<int> _wtop = [];
     private bool _tallOk = true;
@@ -157,6 +158,13 @@ public sealed class RoutedRecognizer
     /// <summary><c>RoutedRecognizer.probs</c>.</summary>
     private Probs RouteProbs(IReadOnlyList<InkCrop> crops)
     {
+        if (_r6 is not null && _tuning.LazyExpertRouter)
+        {
+            _p6 = null;
+            _p6Crops = crops;   // router6 runs when a line is first read as W
+            return _p3 = WindowProbs(crops, _router);
+        }
+
         if (_r6 is not null)
         {
             Probs? p6 = null, p3 = null;   // two models on the same windows: at once
@@ -165,7 +173,7 @@ public sealed class RoutedRecognizer
                 if (j == 0) p6 = WindowProbs(crops, _r6);
                 else p3 = WindowProbs(crops, _router);
             });
-            (_p6, _p3) = (p6, p3);
+            (_p6, _p3, _p6Crops) = (p6, p3, null);
             return _p3!;
         }
 
@@ -319,6 +327,12 @@ public sealed class RoutedRecognizer
     /// <summary><c>RoutedRecognizer._read(g, idx, crops, hi)</c>: lines idx read by group g's model (xs in crop columns).</summary>
     private Reading[] ReadGroup(string g, int[] idx, IReadOnlyList<InkCrop> crops, IReadOnlyList<IHiCrop>? hi)
     {
+        if (g == "W" && _r6 is not null && _p6Crops is not null)
+        {
+            _p6 = WindowProbs(_p6Crops, _r6);   // the probabilities RouteProbs would have computed
+            _p6Crops = null;
+        }
+
         if (g == "W" && _r6 is not null && _p6 is not null) return ReadW(idx, crops, hi);
         if (_heights[g] == 32) return [.. _recs[g].Read([.. idx.Select(k => crops[k])])];
         Dictionary<int, IHiCrop> hiMap;

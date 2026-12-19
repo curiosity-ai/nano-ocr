@@ -33,6 +33,11 @@ public static class ConnectedComponents
     }
 
     /// <summary><c>cv2.connectedComponentsWithStats(image, connectivity=4|8)</c>: nonzero pixels are foreground.</summary>
+    /// <remarks>
+    /// Labelled by runs: each row's runs of foreground (found with vector searches) are joined to the runs of the row
+    /// above that they touch, the components ordered by OpenCV's first-meeting key, and the stats summed per run; the
+    /// background's from the totals. The same labels, stats and centroids as labelling pixel by pixel.
+    /// </remarks>
     public static Result WithStats(ReadOnlySpan<byte> image, int w, int h, int connectivity)
     {
         if (connectivity is not (4 or 8))
@@ -41,8 +46,16 @@ public static class ConnectedComponents
         }
 
         int n = w * h;
-        var labels = new int[n];
-        var parent = new List<int> { 0 };
+        int reach = connectivity == 8 ? 1 : 0;
+
+        // runs: row, [x0, x1), provisional label
+        var ry = new List<int>();
+        var rx0 = new List<int>();
+        var rx1 = new List<int>();
+        var rl = new List<int>();
+        int[] parent = new int[64];
+        int labelsUsed = 1;   // label 0: background
+        int minYb = int.MaxValue, maxYb = -1, minXb = int.MaxValue, maxXb = -1;   // the background's box
 
         int Find(int x)
         {
@@ -55,148 +68,142 @@ public static class ConnectedComponents
             return x;
         }
 
-        void Union(int a, int b)
-        {
-            a = Find(a);
-            b = Find(b);
-            if (a != b)
-            {
-                if (a < b)
-                {
-                    parent[b] = a;
-                }
-                else
-                {
-                    parent[a] = b;
-                }
-            }
-        }
-
+        int prevStart = 0, prevEnd = 0;   // the previous row's runs: [prevStart, prevEnd)
         for (int y = 0; y < h; y++)
         {
-            int row = y * w;
-            for (int x = 0; x < w; x++)
+            ReadOnlySpan<byte> row = image.Slice(y * w, w);
+            int rowStart = rl.Count;
+            int x = 0;
+            int p = prevStart;
+            int firstZero = -1, lastZero = -1;
+            while (x < w)
             {
-                if (image[row + x] == 0)
+                int s0 = row[x..].IndexOfAnyExcept((byte)0);
+                if (s0 < 0)
                 {
-                    continue;
+                    if (firstZero < 0) firstZero = x;
+                    lastZero = w - 1;
+                    break;
                 }
 
+                s0 += x;
+                if (s0 > x)
+                {
+                    if (firstZero < 0) firstZero = x;
+                    lastZero = s0 - 1;
+                }
+
+                int e = row[s0..].IndexOf((byte)0);
+                int s1 = e < 0 ? w : s0 + e;
                 int l = 0;
-                if (x > 0 && labels[row + x - 1] != 0)
-                {
-                    l = labels[row + x - 1];
-                }
 
-                if (y > 0)
+                // runs above that touch [s0 - reach, s1 + reach)
+                while (p < prevEnd && rx1[p] + reach <= s0) p++;
+                for (int q = p; q < prevEnd && rx0[q] < s1 + reach; q++)
                 {
-                    int up = row - w + x;
-                    if (labels[up] != 0)
+                    int a = Find(rl[q]);
+                    if (l == 0)
                     {
-                        if (l == 0) l = labels[up];
-                        else Union(l, labels[up]);
+                        l = a;
                     }
-
-                    if (connectivity == 8)
+                    else
                     {
-                        if (x > 0 && labels[up - 1] != 0)
+                        int b = Find(l);
+                        if (a != b)
                         {
-                            if (l == 0) l = labels[up - 1];
-                            else Union(l, labels[up - 1]);
-                        }
-
-                        if (x + 1 < w && labels[up + 1] != 0)
-                        {
-                            if (l == 0) l = labels[up + 1];
-                            else Union(l, labels[up + 1]);
+                            if (a < b) parent[b] = a;
+                            else parent[a] = b;
                         }
                     }
                 }
 
                 if (l == 0)
                 {
-                    l = parent.Count;
-                    parent.Add(l);
+                    if (labelsUsed == parent.Length) Array.Resize(ref parent, parent.Length * 2);
+                    l = labelsUsed;
+                    parent[l] = l;
+                    labelsUsed++;
                 }
 
-                labels[row + x] = l;
+                ry.Add(y);
+                rx0.Add(s0);
+                rx1.Add(s1);
+                rl.Add(l);
+                x = s1;
             }
+
+            if (firstZero >= 0)
+            {
+                if (minYb == int.MaxValue) minYb = y;
+                maxYb = y;
+                minXb = Math.Min(minXb, firstZero);
+                maxXb = Math.Max(maxXb, lastZero);
+            }
+
+            prevStart = rowStart;
+            prevEnd = rl.Count;
         }
 
         // Order the roots by OpenCV's first-meeting key.
-        int roots = 0;
-        var key = new long[parent.Count];
+        var key = new long[labelsUsed];
         Array.Fill(key, long.MaxValue);
         int bw = (w + 1) / 2;
-        for (int y = 0; y < h; y++)
+        int runs = rl.Count;
+        var root = new int[runs];
+        for (int i = 0; i < runs; i++)
         {
-            for (int x = 0; x < w; x++)
-            {
-                int l = labels[(y * w) + x];
-                if (l == 0)
-                {
-                    continue;
-                }
-
-                int r = Find(l);
-                long k = connectivity == 4 ? (y * (long)w) + x : ((y / 2) * (long)bw) + (x / 2);
-                if (k < key[r])
-                {
-                    key[r] = k;
-                }
-            }
+            int r = root[i] = Find(rl[i]);
+            long k = connectivity == 4 ? (ry[i] * (long)w) + rx0[i] : ((ry[i] / 2) * (long)bw) + (rx0[i] / 2);
+            if (k < key[r]) key[r] = k;
         }
 
         var rootList = new List<int>();
-        for (int i = 1; i < parent.Count; i++)
+        for (int i = 1; i < labelsUsed; i++)
         {
-            if (Find(i) == i)
-            {
-                rootList.Add(i);
-                roots++;
-            }
+            if (Find(i) == i) rootList.Add(i);
         }
 
         rootList.Sort((a, b) => key[a].CompareTo(key[b]));
-        var final = new int[parent.Count];
-        for (int i = 0; i < rootList.Count; i++)
-        {
-            final[rootList[i]] = i + 1;
-        }
+        var final = new int[labelsUsed];
+        for (int i = 0; i < rootList.Count; i++) final[rootList[i]] = i + 1;
 
-        int count = roots + 1;
+        int count = rootList.Count + 1;
         var minX = new int[count];
         var minY = new int[count];
         var maxX = new int[count];
         var maxY = new int[count];
-        var area = new int[count];
+        var area = new long[count];
         var sx = new long[count];
         var sy = new long[count];
         Array.Fill(minX, int.MaxValue);
         Array.Fill(minY, int.MaxValue);
         Array.Fill(maxX, -1);
         Array.Fill(maxY, -1);
-        for (int y = 0; y < h; y++)
+        var labels = new int[n];
+        long fgArea = 0, fgSx = 0, fgSy = 0;
+        for (int i = 0; i < runs; i++)
         {
-            int row = y * w;
-            for (int x = 0; x < w; x++)
-            {
-                int l = labels[row + x];
-                if (l != 0)
-                {
-                    l = final[Find(l)];
-                    labels[row + x] = l;
-                }
-
-                area[l]++;
-                sx[l] += x;
-                sy[l] += y;
-                if (x < minX[l]) minX[l] = x;
-                if (x > maxX[l]) maxX[l] = x;
-                if (y < minY[l]) minY[l] = y;
-                if (y > maxY[l]) maxY[l] = y;
-            }
+            int l = final[root[i]];
+            int y = ry[i], x0 = rx0[i], x1 = rx1[i];
+            labels.AsSpan((y * w) + x0, x1 - x0).Fill(l);
+            long len = x1 - x0;
+            long sumX = ((long)x0 + x1 - 1) * len / 2;
+            area[l] += len;
+            sx[l] += sumX;
+            sy[l] += y * len;
+            fgArea += len;
+            fgSx += sumX;
+            fgSy += y * len;
+            if (x0 < minX[l]) minX[l] = x0;
+            if (x1 - 1 > maxX[l]) maxX[l] = x1 - 1;
+            if (y < minY[l]) minY[l] = y;
+            if (y > maxY[l]) maxY[l] = y;
         }
+
+        area[0] = n - fgArea;
+        sx[0] = (h * ((long)w * (w - 1) / 2)) - fgSx;
+        sy[0] = (w * ((long)h * (h - 1) / 2)) - fgSy;
+        (minX[0], maxX[0], minY[0], maxY[0]) = (minXb, maxXb, minYb, maxYb);
 
         var stats = new Stats[count];
         var cen = new (double, double)[count];
@@ -204,7 +211,7 @@ public static class ConnectedComponents
         {
             stats[l] = area[l] == 0
                 ? new Stats(0, 0, 0, 0, 0)
-                : new Stats(minX[l], minY[l], maxX[l] - minX[l] + 1, maxY[l] - minY[l] + 1, area[l]);
+                : new Stats(minX[l], minY[l], maxX[l] - minX[l] + 1, maxY[l] - minY[l] + 1, (int)area[l]);
             cen[l] = area[l] == 0 ? (double.NaN, double.NaN) : (sx[l] / (double)area[l], sy[l] / (double)area[l]);
         }
 

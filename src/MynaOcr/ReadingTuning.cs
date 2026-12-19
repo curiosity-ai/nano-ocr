@@ -12,8 +12,8 @@ public sealed record ReadingTuning
     public static ReadingTuning Python { get; } = new();
 
     /// <summary>The library's defaults: the handwriting reader only on pages that read like handwriting
-    /// (<see cref="HandwritingPageShare"/> 0.5).</summary>
-    public static ReadingTuning Default { get; } = new() { HandwritingPageShare = 0.5 };
+    /// (<see cref="HandwritingPageShare"/> 0.5), and the expert router only when it is needed.</summary>
+    public static ReadingTuning Default { get; } = new() { HandwritingPageShare = 0.5, LazyExpertRouter = true };
 
     /// <summary><c>recognize.BATCH</c>: lines per recognizer call (Python: 8).</summary>
     public int RecognizerBatch { get; init; } = Recognize.Batch;
@@ -38,6 +38,13 @@ public sealed record ReadingTuning
 
     /// <summary>The confidence below which an L line counts towards <see cref="HandwritingPageShare"/>.</summary>
     public double HandwritingPageConfidence { get; init; } = 0.9;
+
+    /// <summary>
+    /// Not in Python, output unchanged: run the expert router (<c>router6.onnx</c>, which picks among the W experts) only
+    /// when a line of the call is first read as W, instead of on every line of every call (Python: off). Its
+    /// probabilities are those of the same crops either way; pages without W lines skip it.
+    /// </summary>
+    public bool LazyExpertRouter { get; init; }
 
     /// <summary>Whether this is Python's reading.</summary>
     public bool IsPython => this == Python;
