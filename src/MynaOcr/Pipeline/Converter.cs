@@ -1,3 +1,4 @@
+using SlaNetReader = MynaOcr.Tables.SlaNet;
 using System.Diagnostics;
 using MynaOcr.Core;
 using MynaOcr.Imaging;
@@ -76,6 +77,7 @@ public sealed partial class Converter
         // mathscan (mathdet.onnx) is not in the released folder: not ported
         if (math && new[] { "formdet.onnx", "mathenc.onnx", "mathdec.onnx" }.All(f => _models.Exists(M(f))) && File.Exists(M("mathv1.json")))
             MathV1 = new MathV1(_models, models);
+        if (options.SlaNet) TableStructure = LoadSlaNet(options, models);
         if (options.ClassifyPages) PageType = Routing.PageTypeModel.Load(_models, models);
         if (File.Exists(M("shrike.json"))) Marks = ShrikeDetect.LoadModel(M("shrike.json"));
     }
@@ -88,6 +90,22 @@ public sealed partial class Converter
 
     /// <summary>NanoOCR's page-type model, when <see cref="MynaOcrOptions.ClassifyPages"/> is on.</summary>
     public Routing.PageTypeModel? PageType { get; }
+
+    /// <summary>SLANet_plus, when <see cref="MynaOcrOptions.SlaNet"/> is on.</summary>
+    public SlaNetReader? TableStructure { get; }
+
+    private SlaNetReader LoadSlaNet(MynaOcrOptions options, string models)
+    {
+        string path = options.SlaNetModel ?? Path.Combine(models, SlaNetReader.FileName);
+        if (_models.Exists(path)) return new SlaNetReader(_models, path);
+        if (options.SlaNetModel is null && ModelLocator.EmbeddedStream(SlaNetReader.FileName) is { } s)
+        {
+            using (s) return SlaNetReader.Load(s);
+        }
+
+        throw new FileNotFoundException($"MynaOcrOptions.SlaNet: no {SlaNetReader.FileName} at {path}, and the MynaOCR.Models package " +
+                                        "(which embeds it) is not referenced; set MynaOcrOptions.SlaNetModel", path);
+    }
 
     public Detector Det { get; }
     public RoutedRecognizer? Routed { get; }

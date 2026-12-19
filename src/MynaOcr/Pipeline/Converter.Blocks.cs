@@ -119,6 +119,14 @@ public sealed partial class Converter
             t["math_ms"] = t.GetValueOrDefault("math_ms") + Ms(t0);
         }
 
+        if (TableStructure is not null)
+        {
+            // not Python's (MynaOcrOptions.SlaNet): SLANet_plus's structure for the tables, filled with this frame's text
+            t0 = Stopwatch.GetTimestamp();
+            global::MynaOcr.Tables.SlaNetTables.Apply(TableStructure, gray, blocks, segs);
+            t["slanet_ms"] = Ms(t0);
+        }
+
         return blocks;
     }
 

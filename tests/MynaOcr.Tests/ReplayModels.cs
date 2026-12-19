@@ -11,7 +11,7 @@ namespace MynaOcr.Tests;
 /// provider is checked twice: its pre-processing by the feeds, its post-processing by what it makes of the outputs.
 /// <para>Use <see cref="Mismatches"/> (or <see cref="AssertAllConsumed"/>) at the end of a test.</para>
 /// </summary>
-internal sealed class ReplayModels : ModelProvider
+internal class ReplayModels : ModelProvider
 {
     private readonly string _dir;
     private readonly Dictionary<string, Queue<string>> _runs = [];

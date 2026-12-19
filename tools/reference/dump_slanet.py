@@ -90,17 +90,61 @@ def main():
         reads.append((tuple(sorted(bl.segs)), rect, [float(v) for v in bl.box[:4]], (W, H)))
     hook.read = read
 
+    # The stage as the C# port places it: at the end of _blocks, in the frame the page is read in (the prototype's
+    # render() fills cells after the page is assembled, with the segments mapped back to the page: the same on an
+    # upright page, not on a turned or deskewed one).
+    frame = {}
+    C = type(conv)
+    hooked_blocks = C._blocks
+
+    def _blocks(self_, gray, segs, t, layer=None):
+        blocks = hooked_blocks(self_, gray, segs, t, layer)
+        for bl in blocks:
+            st = hook.stash.get(tuple(sorted(bl.segs)))
+            if bl.label != "table" or not bl.html or st is None or not len(st[1]):
+                continue
+            us = MS.units(segs, bl.segs, "piece")
+            cbx, obx = [list(map(float, b)) for b in st[1]], [list(map(float, u[0])) for u in us]
+            m = SL.match_aligned(st[0], cbx, obx)
+            for c in m:
+                m[c] = SL.reading_order([us[j][0] for j in m[c]], m[c])
+            h = SL.drop_empty_rows(SL.html(st[0], m, [MS.unit_text(segs, u) for u in us]))
+            frame[(frame_page[0], tuple(sorted(bl.segs)))] = (h, bool(MS.use_slanet(bl.html, h)))
+        return blocks
+    C._blocks = _blocks
+    frame_page = [0]
+
+    def frame_render(page, pi):
+        import re
+        tbl = [bl for bl in page.blocks if bl.label == "table" and bl.html]
+        spans = [m.span() for m in re.finditer(r"<table.*?</table>", page.html, flags=re.S)]
+        assert len(spans) == len(tbl)
+        out, last = [], 0
+        for bl, (s0, s1) in zip(tbl, spans):
+            r = frame.get((pi, tuple(sorted(bl.segs))))
+            if r is None or not r[1]:
+                continue
+            out += [page.html[last:s0], r[0]]
+            last = s1
+        return "".join(out) + page.html[last:]
+
     for f in docs:
         stem = os.path.splitext(os.path.basename(f))[0]
         hook.stash.clear()
         raws.clear()
         reads.clear()
-        pages = [p for _, p in conv.convert(f)]
+        frame.clear()
+        frame_page[0] = 0
+        pages, page_of = [], []
+        for _, p in conv.convert(f):
+            page_of += [len(pages)] * (len(reads) - len(page_of))
+            pages.append(p)
+            frame_page[0] = len(pages)
         tables, arrays = [], {}
         for k, ((key, rect, box, size), (x, loc, probs)) in enumerate(zip(reads, raws)):
             arrays[f"x_{k}"], arrays[f"loc_{k}"], arrays[f"probs_{k}"] = x, loc, probs
             toks, boxes, sc, _ = hook.stash[key]
-            tables.append({"segs": list(key), "rect": rect, "box": box, "frame": list(size), "tokens": toks,
+            tables.append({"page": page_of[k], "segs": list(key), "rect": rect, "box": box, "frame": list(size), "tokens": toks,
                            "boxes": boxes.astype(np.float32).tolist(), "score": sc})
         out_pages = []
         for pi, page in enumerate(pages):
@@ -120,12 +164,13 @@ def main():
                     m[c] = SL.reading_order([us[j][0] for j in m[c]], m[c])
                 h = SL.html(toks, m, texts)
                 hd = SL.drop_empty_rows(h)
-                blocks.append({"segs": list(key), "units": [[float(v) for v in u[0]] for u in us],
+                blocks.append({"segs": [int(i) for i in bl.segs], "units": [[float(v) for v in u[0]] for u in us],
                                "unit_seg": [int(u[1]) for u in us], "unit_words": [u[2] for u in us], "texts": texts,
                                "match": {str(c): v for c, v in m.items()}, "html": h, "html_dropped": hd,
                                "myna_html": bl.html, "gate": bool(MS.use_slanet(bl.html, hd))})
             final, n = MS.render(page, hook.stash, "piece", True, "aligned", True)
-            out_pages.append({"html": page.html, "final_html": final, "replaced": n, "tables": blocks})
+            out_pages.append({"html": page.html, "final_html": final, "frame_html": frame_render(page, pi), "replaced": n,
+                              "tables": blocks})
         json.dump({"tables": tables, "pages": out_pages}, open(os.path.join(a.out, stem + ".json"), "w", encoding="utf-8"),
                   ensure_ascii=False, indent=1)
         if arrays:

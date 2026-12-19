@@ -51,6 +51,17 @@ public sealed class SlaNet
     {
     }
 
+    /// <summary>The model from a stream (the <c>MynaOCR.Models</c> package's copy), run by this library's interpreter.</summary>
+    public static SlaNet Load(Stream model) => new(new StreamSession(new InferenceSession(OnnxModel.Load(model))));
+
+    private sealed class StreamSession(InferenceSession s) : IModelSession
+    {
+        public string Name => FileName;
+        public IReadOnlyList<string> InputNames => s.InputNames;
+        public IReadOnlyList<string> OutputNames => s.OutputNames;
+        public Tensor[] Run(IReadOnlyList<string>? outputs, IReadOnlyDictionary<string, Tensor> feeds) => s.Run(feeds);
+    }
+
     private static string[] BuildChars()
     {
         List<string> c = ["<thead>", "</thead>", "<tbody>", "</tbody>", "<tr>", "</tr>", "<td>", "<td", ">", "</td>"];

@@ -56,6 +56,19 @@ public sealed class MynaOcrOptions
     /// </summary>
     public bool SidewaysFallback { get; set; } = true;
 
+    /// <summary>
+    /// Not in Python: read the structure of each table Myna finds with PaddleOCR's SLANet_plus (Apache-2.0; the converted
+    /// model ships in <c>MynaOCR.Models</c>) and fill its cells with Myna's own text (<see cref="Tables.SlaNetTables"/>):
+    /// SLANet gives rows, columns, spans and a box per cell, Myna still decides what is a table and reads every word. A
+    /// gate keeps Myna's own table where SLANet's leaves clearly more cells empty or has fewer columns than a complete
+    /// Myna table. Off by default; off, nothing is loaded and every page is read exactly as before.
+    /// </summary>
+    public bool SlaNet { get; set; }
+
+    /// <summary>The SLANet_plus model file (null: <c>slanet_plus.onnx</c> in the model folder, else the copy in the
+    /// <c>MynaOCR.Models</c> package). Read only with <see cref="SlaNet"/> on.</summary>
+    public string? SlaNetModel { get; set; }
+
     /// <summary>The markdown flavour and the document-level passes (title, heading levels, tables across pages).</summary>
     public MarkdownOptions Markdown { get; set; } = MarkdownOptions.Default;
 
