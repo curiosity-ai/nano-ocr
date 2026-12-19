@@ -1,4 +1,4 @@
-"""SLANet_plus table structure (MynaOcrOptions.SlaNet): the reference for the C# table stage (Tables/SlaNet*.cs).
+"""SLANet_plus table structure (NanoOcrOptions.SlaNet): the reference for the C# table stage (Tables/SlaNet*.cs).
 
 The reference is the Python prototype in tools/slanet (slanet.py, myna_slanet.py), run as its recommended configuration:
 Myna's own table blocks (no fragment merge), crop padded by 0.5 median line heights, segment pieces as OCR units, the
@@ -14,7 +14,7 @@ and, with --crops FILE (lines IMAGE[:x0,y0,x1,y1]), model-only cases <out>/crops
 
     python tools/reference/dump_slanet.py [--out DIR] [--onnx MODEL] [--crops FILE] [DOCUMENT ...]
 
-The default documents are tests/data/*; the default model is src/MynaOcr.Models/SlaNet/slanet_plus.onnx.  Research data
+The default documents are tests/data/*; the default model is src/NanoOcr.Models/SlaNet/slanet_plus.onnx.  Research data
 (OmniDocBench pages) may be dumped to a local folder for the extra-corpus test; never commit what it writes.
 """
 import argparse
@@ -27,7 +27,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOTNET = os.path.normpath(os.path.join(HERE, "..", ".."))
-sys.path.insert(0, os.path.normpath(os.path.join(DOTNET, "..")))
+MYNA_SRC = os.environ.get("MYNA_OCR_SRC") or os.path.normpath(os.path.join(DOTNET, "..", "myna-ocr"))  # a checkout of the upstream Myna OCR repository
+sys.path.insert(0, MYNA_SRC)
 sys.path.insert(0, os.path.join(DOTNET, "tools", "slanet"))
 
 
@@ -35,8 +36,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "slanet"))
-    ap.add_argument("--onnx", default=os.path.join(DOTNET, "src", "MynaOcr.Models", "SlaNet", "slanet_plus.onnx"))
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS", "/home/user/models/myna"))
+    ap.add_argument("--onnx", default=os.path.join(DOTNET, "src", "NanoOcr.Models", "SlaNet", "slanet_plus.onnx"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS", "/home/user/models/myna"))
     ap.add_argument("--crops", default=None)
     ap.add_argument("--threads", type=int, default=4)
     a = ap.parse_args()

@@ -233,9 +233,9 @@ for _n, _k in [("_list_table", "html"), ("_table_columns", "html"), ("_sparse_ta
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
-    ap.add_argument("--data", default=os.environ.get("MYNA_DOCUMENTS") or os.path.join(DOTNET, "tests", "data"))
-    ap.add_argument("--out", default=os.path.join(os.environ.get("MYNA_FIXTURES") or os.path.join(DOTNET, "tests", "fixtures"), "layout"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
+    ap.add_argument("--data", default=os.environ.get("NANO_DOCUMENTS") or os.path.join(DOTNET, "tests", "data"))
+    ap.add_argument("--out", default=os.path.join(os.environ.get("NANO_FIXTURES") or os.path.join(DOTNET, "tests", "fixtures"), "layout"))
     a = ap.parse_args()
     docs = a.docs or sorted(os.path.join(a.data, f) for f in os.listdir(a.data))
     os.makedirs(a.out, exist_ok=True)

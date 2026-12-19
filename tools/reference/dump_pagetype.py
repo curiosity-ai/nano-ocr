@@ -1,7 +1,7 @@
-"""The page-type model (NanoOCR's pagetype.onnx, embedded in MynaOcr) on every page of tests/data, through ONNX Runtime:
+"""The page-type model (PicoOCR's pagetype.onnx, embedded in NanoOcr) on every page of tests/data, through ONNX Runtime:
 the reference for PageTypeModel (tests/fixtures/pagetype/<doc>.npz: per page `input` (the letterbox, uint8) and `probs`).
 
-The input is NanoOCR's tools/pagetype/pagetype_input.py, reproduced here (the long side scaled to 512 with INTER_AREA,
+The input is PicoOCR's tools/pagetype/pagetype_input.py, reproduced here (the long side scaled to 512 with INTER_AREA,
 top-left on a white square, gray / 255). The page images are the ones the Python pipeline reads: read_image /
 _tiff_frames for images, load_page(pdf, i, DPI).gray for PDF pages.
 
@@ -16,7 +16,8 @@ import onnxruntime as ort
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOTNET = os.path.normpath(os.path.join(HERE, "..", ".."))
-sys.path.insert(0, os.path.normpath(os.path.join(DOTNET, "..")))
+MYNA_SRC = os.environ.get("MYNA_OCR_SRC") or os.path.normpath(os.path.join(DOTNET, "..", "myna-ocr"))  # a checkout of the upstream Myna OCR repository
+sys.path.insert(0, MYNA_SRC)
 SIDE = 512
 
 
@@ -43,7 +44,7 @@ def pages(path):
 
 
 def main():
-    sess = ort.InferenceSession(os.path.join(DOTNET, "src", "MynaOcr", "Routing", "Assets", "pagetype.onnx"))
+    sess = ort.InferenceSession(os.path.join(DOTNET, "src", "NanoOcr", "Routing", "Assets", "pagetype.onnx"))
     out = os.path.join(DOTNET, "tests", "fixtures", "pagetype")
     os.makedirs(out, exist_ok=True)
     data = os.path.join(DOTNET, "tests", "data")

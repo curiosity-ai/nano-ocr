@@ -302,11 +302,11 @@ def gt_native(docs, models, out):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "math"))
     ap.add_argument("--gt-native", action="store_true")
     a = ap.parse_args()
-    data = os.environ.get("MYNA_DOCUMENTS") or os.path.join(DOTNET, "tests", "data")
+    data = os.environ.get("NANO_DOCUMENTS") or os.path.join(DOTNET, "tests", "data")
     docs = a.docs or sorted(os.path.join(data, f) for f in os.listdir(data))
     os.makedirs(a.out, exist_ok=True)
     if a.gt_native:

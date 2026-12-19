@@ -1,4 +1,4 @@
-"""The Python pipeline with the formula models absent: the reference for MynaOcrOptions.Math = false.
+"""The Python pipeline with the formula models absent: the reference for NanoOcrOptions.Math = false.
 
 Builds a copy of the model folder (symbolic links) without formdet.onnx, mathenc.onnx, mathdec.onnx and
 glyphtree_mt.onnx, which is how the Python Converter runs without formula reading (Converter.__init__ loads MathV1 only
@@ -19,7 +19,7 @@ MATH = {"formdet.onnx", "mathenc.onnx", "mathdec.onnx", "glyphtree_mt.onnx", "gl
 
 def main():
     args = sys.argv[1:]
-    models = os.environ.get("MYNA_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna")
+    models = os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna")
     if "--models" in args:
         i = args.index("--models")
         models = args[i + 1]

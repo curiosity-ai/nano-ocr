@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>nano-ocr</AssemblyName>
+    <RootNamespace>NanoOcr.Cli</RootNamespace>
+    <!-- A development and benchmarking tool for this repository; not published (only the library and its models are). -->
+    <IsPackable>false</IsPackable>
+    <!-- a short-lived process: compile optimised up front instead of tiering -->
+    <TieredCompilation>false</TieredCompilation>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../NanoOcr/NanoOcr.csproj" />
+    <!-- the models, so the tool needs no download (when built without a model folder it needs a model folder) -->
+    <ProjectReference Include="../NanoOcr.Models/NanoOcr.Models.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,7 +1,7 @@
 """Cut each table block Myna found out of its page image, for PaddleOCR-VL on the region alone (region_rows.py).
 
 Only the pages PageRouting keeps with Myna (the others are read by PaddleOCR-VL anyway). The box comes from
-<stem>.tables.json (`myna-ocr --tables`), padded by 1.5% of the page's longer side.
+<stem>.tables.json (`nano-ocr --tables`), padded by 1.5% of the page's longer side.
 
 usage: python crops.py OUT MYNA_ROOT rows_<set>.tsv:<image dir> ...   (MYNA_ROOT/<set>/<stem>.tables.json)"""
 import csv, json, os, sys

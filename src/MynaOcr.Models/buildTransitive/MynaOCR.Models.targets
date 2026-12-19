@@ -1,7 +1,0 @@
-<Project>
-  <!-- MynaOcr finds this assembly by name (it carries resources, no code the app calls): keep it in trimmed and
-       native-AOT publishes. -->
-  <ItemGroup>
-    <TrimmerRootAssembly Include="MynaOcr.Models" />
-  </ItemGroup>
-</Project>

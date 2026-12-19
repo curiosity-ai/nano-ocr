@@ -59,12 +59,12 @@ def page_json_(p):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or "/home/user/models/myna")
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or "/home/user/models/myna")
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "output"))
     a = ap.parse_args()
     data = os.path.join(DOTNET, "tests", "data")
     if not os.path.isdir(data):
-        data = "/home/user/myna-ocr/dotnet/tests/data"
+        data = "/home/user/nano-ocr/dotnet/tests/data"
     docs = a.docs or sorted(os.path.join(data, f) for f in os.listdir(data))
 
     import cv2

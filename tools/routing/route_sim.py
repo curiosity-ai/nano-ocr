@@ -1,4 +1,4 @@
-"""Replays PageClassifier over `myna-ocr classify` output (probabilities and reading signals per page) with any
+"""Replays PageClassifier over `nano-ocr classify` output (probabilities and reading signals per page) with any
 thresholds, and scores "pages reaching the engine of their class" under a routing table.
     python route_sim.py classify.tsv eval/"""
 import collections, csv, json, os, random, sys
@@ -21,7 +21,7 @@ D = dict(ModelConfidence=0.4, MinLines=3, PrintedConfidence=0.85, PrintedUnreadS
          UnreadShare=0.45, UnreadConfidence=0.75, HandwritingLineHeight=0.012, HandwritingWideShare=0.08, TableShare=0.25,
          HwShare=None, PoorTable=False, UnsureToReading=False, DocPhotoLines=None, DocPhotoConfidence=0.7,
          DocPhotoMaxConfidence=None)
-# What MynaOCR ships (PageClassifierOptions.Default): the low-confidence check on tables too, an unsure verdict keeps a
+# What NanoOCR ships (PageClassifierOptions.Default): the low-confidence check on tables too, an unsure verdict keeps a
 # confident reading, and the photo split (DocumentPhoto / PrintedText).
 SHIPPED = dict(D, UnsureToReading=True, PoorTable=True, DocPhotoLines=10, DocPhotoConfidence=0.7, DocPhotoMaxConfidence=0.95)
 
@@ -81,8 +81,8 @@ def split(rows, seed=0):
 
 if __name__ == "__main__":
     rows = load(sys.argv[1], sys.argv[2])
-    print("== old routing (NanoOCR era), current thresholds"); score(rows, OLD, show=True)
-    print("== new routing, NanoOCR's checks"); score(rows, NEW, show=True, truth=TRUTH_NEW)
+    print("== old routing (PicoOCR era), current thresholds"); score(rows, OLD, show=True)
+    print("== new routing, PicoOCR's checks"); score(rows, NEW, show=True, truth=TRUTH_NEW)
     print("== new routing, recalibrated (SHIPPED)"); score(rows, NEW, SHIPPED, show=True, truth=TRUTH_NEW)
     A, B = split(rows)
-    print(f"held-out half B: NanoOCR's checks {score(B, NEW, truth=TRUTH_NEW):.3f}, recalibrated {score(B, NEW, SHIPPED, truth=TRUTH_NEW):.3f}")
+    print(f"held-out half B: PicoOCR's checks {score(B, NEW, truth=TRUTH_NEW):.3f}, recalibrated {score(B, NEW, SHIPPED, truth=TRUTH_NEW):.3f}")

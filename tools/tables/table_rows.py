@@ -1,6 +1,6 @@
 """Per-table ground truth for the table-escalation model: one row per Myna table and one per page, as TSV.
 
-For every page of an OmniDocBench set read by `myna-ocr --slanet --tables --classify` (OUT/<stem>.tables.json, with the
+For every page of an OmniDocBench set read by `nano-ocr --slanet --tables --classify` (OUT/<stem>.tables.json, with the
 classifier's verdicts in the run's stderr log) and by PaddleOCR-VL (`paddleocr-sharp parse`, PADDLE/<stem>.md and its
 log, for the page time), each annotated table is scored (TEDS, the OmniDocBench sample scorer's own `teds()`) against
 every table Myna wrote and every table PaddleOCR-VL wrote. An annotated table belongs to the Myna table it matches best

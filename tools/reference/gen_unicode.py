@@ -1,4 +1,4 @@
-"""Writes src/MynaOcr/Core/Resources/pyunicode.bin: CPython's own Unicode database (unicodedata.unidata_version of the
+"""Writes src/NanoOcr/Core/Resources/pyunicode.bin: CPython's own Unicode database (unicodedata.unidata_version of the
 interpreter that runs this) as run-length records, so PyUnicode reproduces str.isalpha(), unicodedata.category() and
 friends exactly rather than through .NET's Unicode version.
 
@@ -40,7 +40,7 @@ for lst in (cats, bidis):
 out += struct.pack("<I", len(runs))
 for r in runs:
     out += struct.pack("<IBBBH", *r)
-path = sys.argv[1] if len(sys.argv) > 1 else "src/MynaOcr/Core/Resources/pyunicode.bin"
+path = sys.argv[1] if len(sys.argv) > 1 else "src/NanoOcr/Core/Resources/pyunicode.bin"
 open(path, "wb").write(out)
 
 # pynorm.bin: decompositions and primary composites for PyNormalize (NFC / NFD / NFKC / NFKD as unicodedata.normalize).

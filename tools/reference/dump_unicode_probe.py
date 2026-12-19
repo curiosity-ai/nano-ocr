@@ -1,6 +1,6 @@
 """Fixture for PyUnicodeTests: Python's answers for a sample of strings (tests/fixtures/unicode/probe.json)."""
 import json, os, random, sys, unicodedata
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(0, os.environ.get("MYNA_OCR_SRC") or os.path.join(os.path.dirname(__file__), "..", "..", "..", "myna-ocr"))  # the upstream Myna OCR checkout
 from myna_ocr import render, textlines, lexicon
 random.seed(1)
 pool = [chr(c) for c in list(range(0x20, 0x250)) + list(range(0x370, 0x530)) + list(range(0x590, 0x700))

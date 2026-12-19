@@ -9,7 +9,7 @@ and the interpreter itself is validated by running the recorded inputs and compa
 Also writes <doc>.json / <doc>.html: the pipeline's final output for the end-to-end test.
 
   python tools/reference/trace_models.py [docs...] [--models DIR] [--out DIR]
-Defaults: every file in tests/data, the model folder from MYNA_MODELS (or ../../../../models/myna), tests/fixtures/trace.
+Defaults: every file in tests/data, the model folder from NANO_MODELS (or ../../../../models/myna), tests/fixtures/trace.
 """
 import argparse
 import json
@@ -21,7 +21,8 @@ import onnxruntime as ort
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOTNET = os.path.normpath(os.path.join(HERE, "..", ".."))
-sys.path.insert(0, os.path.normpath(os.path.join(DOTNET, "..")))
+MYNA_SRC = os.environ.get("MYNA_OCR_SRC") or os.path.normpath(os.path.join(DOTNET, "..", "myna-ocr"))  # a checkout of the upstream Myna OCR repository
+sys.path.insert(0, MYNA_SRC)
 
 _state = {"dir": None, "seq": 0, "index": []}
 _Base = ort.InferenceSession
@@ -53,7 +54,7 @@ ort.InferenceSession = Recording
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "trace"))
     a = ap.parse_args()
     docs = a.docs or sorted(os.path.join(DOTNET, "tests", "data", f) for f in os.listdir(os.path.join(DOTNET, "tests", "data")))

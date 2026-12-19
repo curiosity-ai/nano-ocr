@@ -1,4 +1,4 @@
-"""Parity of SLANet_plus on MynaOcr's C# ONNX interpreter (SlanetProbe, split graphs) against onnxruntime on the single
+"""Parity of SLANet_plus on NanoOcr's C# ONNX interpreter (SlanetProbe, split graphs) against onnxruntime on the single
 fixed graph and against Paddle Inference on the original model: same tokens, same boxes (within tolerance).
 
     python probe_parity.py PROBE_DLL SPLIT_DIR FIXED.onnx IMAGE[:x0,y0,x1,y1] ...

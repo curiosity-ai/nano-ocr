@@ -30,7 +30,7 @@ FULL_CROPS = 25   # crops stored in full per document (the rest as hashes)
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "detection"))
     ap.add_argument("--data", default=os.path.join(DOTNET, "tests", "data"))
     a = ap.parse_args()

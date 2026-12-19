@@ -54,7 +54,7 @@ def words(rng, n):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "detection_synth"))
     a = ap.parse_args()
     cv2.setNumThreads(1)

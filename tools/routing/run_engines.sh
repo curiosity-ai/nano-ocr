@@ -1,8 +1,8 @@
 #!/bin/bash
 # Reads every benchmark set with each engine, one run after another so timings do not share the CPU, and classifies
-# the held-out pages. Run from the work directory (ROUTING_WORK): sets/ (make_sets.py), eval/ (NanoOCR's
+# the held-out pages. Run from the work directory (ROUTING_WORK): sets/ (make_sets.py), eval/ (PicoOCR's
 # tools/pagetype/build_eval.py), odbt/ and an OmniDocBench sample (ODB). Engines: set MYNA, NANO, PADDLE, FLORENCE to
-# commands (e.g. MYNA="dotnet .../myna-ocr.dll"); MODELS to Myna's model folder, FLORENCE_MODELS to Florence-2's.
+# commands (e.g. MYNA="dotnet .../nano-ocr.dll"); MODELS to Myna's model folder, FLORENCE_MODELS to Florence-2's.
 set -u
 mkdir -p log out
 for s in iam_lines iam_pages cord totaltext funsd printed; do

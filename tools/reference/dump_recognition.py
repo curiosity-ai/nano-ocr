@@ -31,12 +31,12 @@ def _arr(v):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("docs", nargs="*")
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or "/home/user/models/myna")
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or "/home/user/models/myna")
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "recognition"))
     a = ap.parse_args()
     data = os.path.join(DOTNET, "tests", "data")
     if not os.path.isdir(data):
-        data = os.environ.get("MYNA_DOCUMENTS", data)
+        data = os.environ.get("NANO_DOCUMENTS", data)
     docs = a.docs or sorted(os.path.join(data, f) for f in os.listdir(data))
 
     from myna_ocr import Converter, lexicon, route

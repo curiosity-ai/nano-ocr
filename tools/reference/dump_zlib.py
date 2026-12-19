@@ -20,8 +20,8 @@ def main():
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "output"))
     a = ap.parse_args()
     rng = random.Random(7)
-    words = open(os.path.join(DOTNET, "..", "README.md"), encoding="utf-8").read().split() if os.path.exists(
-        os.path.join(DOTNET, "..", "README.md")) else ["lorem", "ipsum", "dolor"]
+    words = open(os.path.join(os.environ.get("MYNA_OCR_SRC") or os.path.join(DOTNET, "..", "myna-ocr"), "README.md"), encoding="utf-8").read().split() if os.path.exists(
+        os.path.join(os.environ.get("MYNA_OCR_SRC") or os.path.join(DOTNET, "..", "myna-ocr"), "README.md")) else ["lorem", "ipsum", "dolor"]
     inputs = [b"", b"a", b"ab", b"abc", b"aaaa", b"abcabcabcabc", bytes(1000), bytes(300000)]
     for n in (10, 100, 1000, 5000, 40000, 70000, 140000, 400000):
         inputs.append(bytes(rng.randrange(256) for _ in range(n)))

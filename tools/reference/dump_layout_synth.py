@@ -417,7 +417,7 @@ def rule_pages(out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join(os.environ.get("MYNA_FIXTURES") or os.path.join(DOTNET, "tests", "fixtures"), "layout", "synth"))
+    ap.add_argument("--out", default=os.path.join(os.environ.get("NANO_FIXTURES") or os.path.join(DOTNET, "tests", "fixtures"), "layout", "synth"))
     a = ap.parse_args()
     run_case(a.out, "big", 11, cols=2, lines_per_col=70, table=(80, 6))
     run_case(a.out, "rtl", 12, rtl=True, cols=2, lines_per_col=20, table=(12, 4))

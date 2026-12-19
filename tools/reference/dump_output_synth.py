@@ -266,7 +266,7 @@ def synth_overlay(rng, n):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "output"))
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or "/home/user/models/myna")
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or "/home/user/models/myna")
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     from myna_ocr import render

@@ -13,8 +13,8 @@
     <Version>0.1.0</Version>
     <Company>Curiosity GmbH</Company>
     <Authors>Curiosity GmbH and the Myna OCR authors</Authors>
-    <Product>MynaOCR</Product>
-    <Description>MynaOCR: a pure C# port of the Myna OCR pipeline (PDF text layer plus OCR, layout, tables, math, 26 scripts). No ONNX Runtime, no OpenCV.</Description>
+    <Product>NanoOCR</Product>
+    <Description>NanoOCR: a pure C# port of the Myna OCR pipeline (PDF text layer plus OCR, layout, tables, math, 26 scripts). No ONNX Runtime, no OpenCV.</Description>
     <Copyright>Copyright (c) 2026 Curiosity GmbH; Copyright (c) the Myna OCR authors</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageTags>ocr;myna;document-parsing;layout;tables;math;markdown;pdf</PackageTags>

@@ -51,7 +51,7 @@ def tile(feeds, copies, limit=None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models", default=os.environ.get("MYNA_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
+    ap.add_argument("--models", default=os.environ.get("NANO_MODELS") or os.path.join(DOTNET, "..", "..", "models", "myna"))
     ap.add_argument("--trace", default=os.path.join(DOTNET, "tests", "fixtures", "trace"))
     ap.add_argument("--out", default=os.path.join(DOTNET, "tests", "fixtures", "onnx_extra"))
     a = ap.parse_args()

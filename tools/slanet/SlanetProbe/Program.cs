@@ -1,17 +1,17 @@
-// SLANet_plus on MynaOcr.Onnx: encoder -> step (looped here while its condition holds) -> post.
+// SLANet_plus on NanoOcr.Onnx: encoder -> step (looped here while its condition holds) -> post.
 //   SlanetProbe SPLIT_DIR X.bin OUT_PREFIX [runs] [threads]
 // X.bin: float32 [1, 3, 488, 488] little-endian.  Writes OUT_PREFIX.loc.bin (fetch_name_0) and OUT_PREFIX.probs.bin
 // (fetch_name_1) as float32, and prints the step count, the shapes and the time per stage.
 using System.Diagnostics;
 using System.Text.Json;
-using MynaOcr.Onnx;
+using NanoOcr.Onnx;
 
 string dir = args[0];
 float[] x = new float[3 * 488 * 488];
 Buffer.BlockCopy(File.ReadAllBytes(args[1]), 0, x, 0, x.Length * 4);
 int runs = args.Length > 3 ? int.Parse(args[3]) : 1;
 int threads = args.Length > 4 ? int.Parse(args[4]) : Environment.ProcessorCount;
-using var scope = MynaOcr.Core.Parallelism.Use(threads);
+using var scope = NanoOcr.Core.Parallelism.Use(threads);
 using var meta = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "loop.json")));
 string[] Arr(string k) => meta.RootElement.GetProperty(k).EnumerateArray().Select(e => e.GetString()!).ToArray();
 string[] loopIn = Arr("loop_inputs"), loopOut = Arr("loop_outputs"), bodyIn = Arr("body_inputs"), bodyOuter = Arr("body_outer"), postIn = Arr("post_inputs");
