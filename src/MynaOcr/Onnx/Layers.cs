@@ -68,30 +68,12 @@ internal static partial class Operators
             throw new NotSupportedException($"Rank-{input.Rank} convolutions are not implemented.");
         }
 
-        int n = input.Shape[0], c = input.Shape[1], h = input.Shape[2], w = input.Shape[3];
+        int n = input.Shape[0], c = input.Shape[1];
         int m = weight.Shape[0], cg = weight.Shape[1], kh = weight.Shape[2], kw = weight.Shape[3];
         int group = (int)node.Int("group", 1);
-        long[] strides = node.Ints("strides") ?? [1, 1];
-        long[] dil = node.Ints("dilations") ?? [1, 1];
-        long[] pads = node.Ints("pads") ?? [0, 0, 0, 0];
-        string autoPad = node.Str("auto_pad", "NOTSET");
-        int sh = (int)strides[0], sw = (int)strides[1], dh = (int)dil[0], dw = (int)dil[1];
-        int pt = (int)pads[0], pl = (int)pads[1], pb = (int)pads[2], pr = (int)pads[3];
-        if (autoPad is "SAME_UPPER" or "SAME_LOWER")
-        {
-            int oh0 = (h + sh - 1) / sh, ow0 = (w + sw - 1) / sw;
-            int padH = Math.Max(0, ((oh0 - 1) * sh) + ((kh - 1) * dh) + 1 - h);
-            int padW = Math.Max(0, ((ow0 - 1) * sw) + ((kw - 1) * dw) + 1 - w);
-            pt = autoPad == "SAME_UPPER" ? padH / 2 : padH - (padH / 2);
-            pb = padH - pt;
-            pl = autoPad == "SAME_UPPER" ? padW / 2 : padW - (padW / 2);
-            pr = padW - pl;
-        }
-
-        int oh = ((h + pt + pb - (dh * (kh - 1)) - 1) / sh) + 1;
-        int ow = ((w + pl + pr - (dw * (kw - 1)) - 1) / sw) + 1;
+        ConvParams p = Geometry(node, input.Shape, weight.Shape);
+        int oh = p.Oh, ow = p.Ow;
         Tensor output = Tensor.Float([n, m, oh, ow]);
-        var p = new ConvParams(c, h, w, m, cg, kh, kw, sh, sw, dh, dw, pt, pl, oh, ow, group);
         float[]? b = bias?.FloatArray;
 
         // Whatever has a shape the fused paths do not cover is applied as the unfused node
@@ -152,6 +134,34 @@ internal static partial class Operators
         }
 
         return output;
+    }
+
+    /// <summary>A 2-D convolution's geometry: input <c>[N, C, H, W]</c>, weights <c>[M, C/group, kh, kw]</c>, the node's attributes.</summary>
+    internal static ConvParams Geometry(OnnxNode node, int[] inShape, int[] wShape)
+    {
+        int c = inShape[1], h = inShape[2], w = inShape[3];
+        int m = wShape[0], cg = wShape[1], kh = wShape[2], kw = wShape[3];
+        int group = (int)node.Int("group", 1);
+        long[] strides = node.Ints("strides") ?? [1, 1];
+        long[] dil = node.Ints("dilations") ?? [1, 1];
+        long[] pads = node.Ints("pads") ?? [0, 0, 0, 0];
+        string autoPad = node.Str("auto_pad", "NOTSET");
+        int sh = (int)strides[0], sw = (int)strides[1], dh = (int)dil[0], dw = (int)dil[1];
+        int pt = (int)pads[0], pl = (int)pads[1], pb = (int)pads[2], pr = (int)pads[3];
+        if (autoPad is "SAME_UPPER" or "SAME_LOWER")
+        {
+            int oh0 = (h + sh - 1) / sh, ow0 = (w + sw - 1) / sw;
+            int padH = Math.Max(0, ((oh0 - 1) * sh) + ((kh - 1) * dh) + 1 - h);
+            int padW = Math.Max(0, ((ow0 - 1) * sw) + ((kw - 1) * dw) + 1 - w);
+            pt = autoPad == "SAME_UPPER" ? padH / 2 : padH - (padH / 2);
+            pb = padH - pt;
+            pl = autoPad == "SAME_UPPER" ? padW / 2 : padW - (padW / 2);
+            pr = padW - pl;
+        }
+
+        int oh = ((h + pt + pb - (dh * (kh - 1)) - 1) / sh) + 1;
+        int ow = ((w + pl + pr - (dw * (kw - 1)) - 1) / sw) + 1;
+        return new ConvParams(c, h, w, m, cg, kh, kw, sh, sw, dh, dw, pt, pl, oh, ow, group);
     }
 
     /// <summary>Whether <see cref="GroupedGemm"/> will run this convolution as <see cref="PointwiseBatched"/> on the segmented GEMM.</summary>
@@ -620,38 +630,46 @@ internal static partial class Operators
     {
         for (int q = 0; q < p.Sw; q++)
         {
-            // Phase q, column j holds padded column j·Sw + q, i.e. input column j·Sw + q - Pl.
-            int off = q - p.Pl;
-            int jlo = off >= 0 ? 0 : (-off + p.Sw - 1) / p.Sw;
-            int jhi = Math.Min(wq, ((p.W - 1 - off) / p.Sw) + 1);
             for (int y = y0; y < y1; y++)
             {
-                Span<float> dst = pad.Slice((q * hp * wq) + (y * wq), wq);
                 int iy = y - p.Pt;
-                if ((uint)iy >= (uint)p.H || jhi <= jlo)
-                {
-                    dst.Clear();
-                    continue;
-                }
+                PadRow((uint)iy >= (uint)p.H ? default : src.Slice(iy * p.W, p.W), p, q, pad.Slice((q * hp * wq) + (y * wq), wq));
+            }
+        }
+    }
 
-                dst[..jlo].Clear();
-                dst[jhi..].Clear();
-                ReadOnlySpan<float> row = src.Slice(iy * p.W, p.W);
-                if (p.Sw == 1)
-                {
-                    row.Slice(jlo + off, jhi - jlo).CopyTo(dst[jlo..]);
-                }
-                else if (p.Sw == 2)
-                {
-                    Deinterleave(row, (2 * jlo) + off, dst.Slice(jlo, jhi - jlo));
-                }
-                else
-                {
-                    for (int j = jlo; j < jhi; j++)
-                    {
-                        dst[j] = row[(j * p.Sw) + off];
-                    }
-                }
+    /// <summary>
+    /// One row of phase <paramref name="q"/> of the padded, phase-split layout: column j holds padded column
+    /// <c>j·Sw + q</c>, i.e. input column <c>j·Sw + q − Pl</c>, zero outside the row; an empty
+    /// <paramref name="row"/> is a padding row (all zeros).
+    /// </summary>
+    private static void PadRow(ReadOnlySpan<float> row, ConvParams p, int q, Span<float> dst)
+    {
+        int wq = dst.Length;
+        int off = q - p.Pl;
+        int jlo = off >= 0 ? 0 : (-off + p.Sw - 1) / p.Sw;
+        int jhi = Math.Min(wq, ((p.W - 1 - off) / p.Sw) + 1);
+        if (row.IsEmpty || jhi <= jlo)
+        {
+            dst.Clear();
+            return;
+        }
+
+        dst[..jlo].Clear();
+        dst[jhi..].Clear();
+        if (p.Sw == 1)
+        {
+            row.Slice(jlo + off, jhi - jlo).CopyTo(dst[jlo..]);
+        }
+        else if (p.Sw == 2)
+        {
+            Deinterleave(row, (2 * jlo) + off, dst.Slice(jlo, jhi - jlo));
+        }
+        else
+        {
+            for (int j = jlo; j < jhi; j++)
+            {
+                dst[j] = row[(j * p.Sw) + off];
             }
         }
     }
@@ -687,23 +705,27 @@ internal static partial class Operators
         {
             for (int oy = oy0; oy < oy1; oy++)
             {
-                float* row = src + (oy * p.Sh * wq);
-                float* o = d + (oy * p.Ow);
-                int ox = Gemm.Wide ? DepthwiseRow512(row, tp, wp, nt, bias, o, p.Ow)
-                    : Vector256.IsHardwareAccelerated ? DepthwiseRow256(row, tp, wp, nt, bias, o, p.Ow)
-                    : 0;
-                for (; ox < p.Ow; ox++)
-                {
-                    float acc = bias;
-                    float* r = row + ox;
-                    for (int t = 0; t < nt; t++)
-                    {
-                        acc = MathF.FusedMultiplyAdd(r[tp[t]], wp[t], acc);
-                    }
-
-                    o[ox] = acc;
-                }
+                DepthwiseRow(src + (oy * p.Sh * wq), tp, wp, nt, bias, d + (oy * p.Ow), p.Ow);
             }
+        }
+    }
+
+    /// <summary>One output row of a depthwise filter: bias, then one fused multiply-add per tap, in tap order.</summary>
+    private static unsafe void DepthwiseRow(float* row, int* tp, float* wp, int nt, float bias, float* o, int ow)
+    {
+        int ox = Gemm.Wide ? DepthwiseRow512(row, tp, wp, nt, bias, o, ow)
+            : Vector256.IsHardwareAccelerated ? DepthwiseRow256(row, tp, wp, nt, bias, o, ow)
+            : 0;
+        for (; ox < ow; ox++)
+        {
+            float acc = bias;
+            float* r = row + ox;
+            for (int t = 0; t < nt; t++)
+            {
+                acc = MathF.FusedMultiplyAdd(r[tp[t]], wp[t], acc);
+            }
+
+            o[ox] = acc;
         }
     }
 
