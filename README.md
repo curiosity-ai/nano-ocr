@@ -44,6 +44,7 @@ code) holds what is not Python's:
 | `KeepFurniture` | false | keep headers, footers and page numbers in the markdown |
 | `ClassifyPages` / `KeepImages` | false | NanoOCR's page-type model on each upright page (`Page.Type`), the page image on `Page.Image`, for `PageRouter` |
 | `SidewaysFallback` | true | read a large unread inked region of a scanned page a quarter turn (below) |
+| `SlaNet` / `SlaNetModel` | false / null | table structure from PaddleOCR's SLANet_plus, cells filled with Myna's text (below); the model from `slanet_plus.onnx` in the model folder, else the `MynaOCR.Models` package, unless `SlaNetModel` names a file |
 
 **Markdown.** `Output/Markdown` is NanoOCR's port of PaddleX's markdown (itself following PaddleOcrSharp). Myna's labels
 map onto PaddleOCR's: `heading` → `paragraph_title` (numbering decides the depth; the opening heading clearly larger than
@@ -72,15 +73,44 @@ laid out in that frame, its blocks mapped back and placed where the region sits,
 It changes none of the 20 corpus pages (replay proves it does not even probe one); on the 51-page OmniDocBench sample it
 changes one page, the sideways table, which it reads (TEDS of the sample 0.557 → 0.577, English recall 0.944 → 0.982).
 
+**Table structure (SLANet_plus).** With `SlaNet`, each table Myna finds is also read by PaddleOCR's SLANet_plus
+(Apache-2.0, converted to ONNX; `src/MynaOcr.Models/SlaNet/README.md`), which gives rows, columns, spans and a box per
+cell; Myna still decides what is a table and reads every word (`Tables/SlaNetTables.cs`, the port of the prototype in
+`tools/slanet`). The block is cropped with half a line height of margin; its segments are cut into pieces at wide gaps;
+lines of pieces are aligned to SLANet's rows by dynamic programming (its boxes drift vertically, its row order does not)
+and each piece goes to the covering cell it overlaps most; rows left empty are dropped. A gate keeps Myna's own table when
+SLANet's leaves more than 10 points more cells empty, or has fewer columns than a Myna table under 15% empty. Off by
+default; off, nothing is loaded and every page is byte-identical to before. Measured with the OmniDocBench scorer (TEDS:
+each annotated table against its best-matching predicted table; the data stays local):
+
+| | sample, 51 pages: TEDS (17 tables) | TEDS-S | held-out, 40 pages: TEDS (65 tables) | TEDS-S |
+| --- | --- | --- | --- | --- |
+| NanoOCR | 0.392 | 0.466 | 0.428 | 0.512 |
+| MynaOCR | 0.545 | 0.688 | 0.473 | 0.585 |
+| MynaOCR, `SlaNet` | **0.585** | **0.718** | **0.486** | **0.602** |
+
+Every text metric of the scorer (edit distance, body word F1, all-content F1 and recall, formulas) is identical with and
+without it on both sets: the stage changes table HTML only. The sample is where the prototype's thresholds were chosen;
+the held-out pages are the honest figure, and there the gain is small: large on textbooks, slides and reports, losses on
+magazine, newspaper and book tables the gate does not catch (a 679-word table hits the decoder's 500-token limit; a
+newspaper table read as one row).
+
+Cost: the 54 OmniDocBench pages with a table (113 tables, 8,884 structure tokens), warm, `bench`, two interleaved rounds
+on a shared 4-vCPU VM under load from other work (so rough): SLANet 14.4-15.2 s at 1 thread and 10.6-13.4 s at 4, about
+130 ms and 95-120 ms a table, against 89-93 s and 83-90 s for the pages without it (+16% and +13-15% on pages that have
+tables; a page without one pays nothing). A table costs the encoder (75-85 ms) and 0.6-0.9 ms per decoder step, up to
+~400-470 ms at the 500-token limit; more threads barely help, because a step is ~80 small operators (its `Tanh` over the
+attention features is ~30% of the loop, its small matrix products most of the rest).
+
 ## Command line
 
 ```
 myna-ocr download [--models DIR]                      # the released model folder from Hugging Face
 myna-ocr INPUT [INPUT ...] [--models DIR] [--out DIR] [--json] [--html] [--md] [--overlay] [--pdf] [--format md|html|json]
          [--pages N] [--threads 4] [--dpi 300] [--no-math] [--keep-furniture] [--plain] [--merge-tables] [--title-levels]
-         [--no-doc-title] [--classify] [--no-sideways]
+         [--no-doc-title] [--classify] [--no-sideways] [--slanet] [--slanet-model F]
 myna-ocr classify FILES [--models DIR] [--no-model]   # each page's category and the page-type probabilities
-myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways]
+myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways] [--slanet]
 ```
 
 The same outputs as `python -m myna_ocr.cli` (`<name>.json`, `<name>.html`, `<name>.p<k>.png` overlays and
@@ -129,13 +159,29 @@ What is not Python's is tested against its own reference:
   (`tools/corpus/make_sideways.py`): read upright, its table is noise (as in Python); with the fallback, the table with all
   its rows, its caption and its note, in reading order.
 
+- `SlaNetTests`, `ControlFlowTests`: SLANet_plus against the prototype (`tools/reference/dump_slanet.py`, which runs
+  `tools/slanet` with onnxruntime): the model input byte-identical, the interpreter's outputs within 1.5e-5 of
+  onnxruntime and the decoded tokens identical on 17 OmniDocBench table crops (decoders of 8 to 501 steps; local data) and
+  on every corpus table; decoding, units, matching, HTML, the empty-row drop and the gate identical on every corpus table;
+  whole pages with the stage on byte-identical (replay) to the prototype run where the stage runs. The decoder is an ONNX
+  `Loop`, checked on its own against onnxruntime (trip count, zero iterations, a carried value that changes rank, nested
+  `If`). Over the 91 OmniDocBench pages (`SlaNetTests.ExtraCorpus`, replay): all 112 tables identical, 90 of 91 pages
+  identical (the one left is a known non-table difference of Myna's own reading). Where the C# stage is not the
+  prototype's `render()`: it runs at the end of `_blocks`, in the frame the page is read in, so a turned or deskewed page
+  matches cells against segments in the same frame (the prototype matched frame cells against page coordinates and lost
+  the table of `multipage_g4` p1), and `page_html`'s own passes (Chinese and Japanese spacing, ligatures) apply to
+  SLANet's tables as to Myna's.
+
 ## Packaging
 
 `.devops/azure-pipelines.yml` (repository root) publishes on `main`: CalVer `yy.M.<buildId % 65536>`, the
 `nuget-curiosity-org` service connection. The weights are not in git: the pipeline runs `myna-ocr download --models
 dotnet/models` and packs `MynaOCR.Models` from that folder (`-p:MynaModelsDir=DIR`; packing fails without it, building
 does not). Locally: `myna-ocr download --models dotnet/models`, then `dotnet pack src/MynaOcr.Models -c Release`. The
-models package keeps the model folder's `LICENSE`, `NOTICE` and `DATA.md` under `models/`.
+models package keeps the model folder's `LICENSE`, `NOTICE` and `DATA.md` under `models/`. It also embeds
+`src/MynaOcr.Models/SlaNet/slanet_plus.onnx` (7.8 MB, committed: it is not in the released folder), PaddleOCR's
+SLANet_plus converted to ONNX by a documented, deterministic step (`SlaNet/README.md`: SHA-256 `8e849331…a7e09`), with its
+Apache-2.0 `LICENSE` and README under `models/slanet/`.
 
 ```
 dotnet build MynaOcr.slnx -c Release

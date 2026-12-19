@@ -9,6 +9,11 @@ These scripts are here and not in the myna-ocr repository because that is where 
 Myna Python reference installed (`pip install -e myna-ocr`), `onnxruntime`, `opencv-python`, and `paddlepaddle` for the
 parity checks.
 
+**Ported.** The recommended configuration (Myna's table blocks, no fragment merge, aligned matcher, empty rows dropped,
+the gate) is in the C# library as `MynaOcrOptions.SlaNet` (`dotnet/src/MynaOcr/Tables/`), with `Loop` added to its ONNX
+interpreter so the model ships as one file (`dotnet/src/MynaOcr.Models/SlaNet/`). `dotnet/tools/reference/dump_slanet.py`
+runs this prototype to produce the C# tests' reference; the `grid` merge and its guard are not ported.
+
 ## Files
 
 | File | What it does |

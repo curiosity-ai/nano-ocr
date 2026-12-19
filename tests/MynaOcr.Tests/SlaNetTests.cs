@@ -95,7 +95,7 @@ public sealed class SlaNetTests
     }
 
     /// <summary>The corpus trace replayed for Myna's models; SLANet (not in the trace) run by the interpreter.</summary>
-    private sealed class SlaNetReplay(string doc, string models) : ReplayModels(doc, models)
+    private sealed class SlaNetReplay(string doc, string models, string traceRoot = "trace") : ReplayModels(doc, models, traceRoot)
     {
         protected override IModelSession OpenFile(string path) =>
             Path.GetFileName(path) == SlaNet.FileName ? new ModelProvider().Open(path) : base.OpenFile(path);
@@ -224,5 +224,54 @@ public sealed class SlaNetTests
             TestContext.Current.TestOutputHelper?.WriteLine($"{doc} p{i}: {(plain ? "no table replaced" : "tables replaced")}, "
                 + $"{(render ? "identical to" : "differs from")} the prototype's render()");
         }
+    }
+
+    /// <summary>
+    /// The stage over a corpus that is not committed (OmniDocBench pages): every <c>&lt;doc&gt;.json</c> that
+    /// tools/reference/dump_slanet.py wrote to the folder MYNA_SLANET_EXTRA, converted with SLANet on (and the sideways
+    /// fallback off, as Python reads) by replaying the Myna models from MYNA_SLANET_TRACES/&lt;doc&gt; when that is set,
+    /// else by the interpreter, and compared with the prototype run where the stage runs (<c>frame_html</c>). Writes one
+    /// line per page and table to the file MYNA_SLANET_REPORT; never fails.
+    /// </summary>
+    [Fact]
+    public void ExtraCorpus()
+    {
+        string? dir = Environment.GetEnvironmentVariable("MYNA_SLANET_EXTRA"), report = Environment.GetEnvironmentVariable("MYNA_SLANET_REPORT");
+        if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(report)) throw Xunit.Sdk.SkipException.ForSkip("MYNA_SLANET_EXTRA / MYNA_SLANET_REPORT not set");
+        string? traces = Environment.GetEnvironmentVariable("MYNA_SLANET_TRACES");
+        string models = TestData.RequireModels();
+        var lines = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        var files = Directory.GetFiles(dir, "*.json").Order(StringComparer.Ordinal).ToList();
+        Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = 2 }, file =>
+        {
+            string doc = Path.GetFileNameWithoutExtension(file);
+            JsonElement f = JsonDocument.Parse(File.ReadAllText(file)).RootElement;
+            var sb = new System.Text.StringBuilder();
+            try
+            {
+                ModelProvider provider = traces is not null && Directory.Exists(Path.Combine(traces, doc)) ? new SlaNetReplay(doc, models, traces) : new ModelProvider();
+                var conv = new Converter(models, new MynaOcrOptions { Threads = 1, SlaNet = true, SlaNetModel = ModelPath(), SidewaysFallback = false, Provider = provider });
+                var pages = conv.Convert(f.GetProperty("source").GetString()!).ToList();
+                var wp = f.GetProperty("pages").EnumerateArray().ToList();
+                for (int i = 0; i < System.Math.Min(wp.Count, pages.Count); i++)
+                {
+                    string want = wp[i].GetProperty("frame_html").GetString()!, got = pages[i].Page.Html;
+                    var wt = System.Text.RegularExpressions.Regex.Matches(want, "<table.*?</table>", System.Text.RegularExpressions.RegexOptions.Singleline).Select(m => m.Value).ToList();
+                    var gt = System.Text.RegularExpressions.Regex.Matches(got, "<table.*?</table>", System.Text.RegularExpressions.RegexOptions.Singleline).Select(m => m.Value).ToList();
+                    int same = wt.Zip(gt).Count(p => p.First == p.Second);
+                    string mode = provider is SlaNetReplay ? "replay" : "interp";
+                    sb.Append($"{(want == got ? "PAGE-OK" : "PAGE-DIFF")}\t{mode}\ttables {same}/{wt.Count} identical (C# {gt.Count})\t{doc} p{i}\n");
+                    foreach (var (a, b) in wt.Zip(gt).Where(p => p.First != p.Second))
+                        sb.Append($"    prototype {a[..System.Math.Min(a.Length, 300)]}\n    C#        {b[..System.Math.Min(b.Length, 300)]}\n");
+                }
+            }
+            catch (Exception e)
+            {
+                sb.Append($"ERROR\t{doc}: {e.GetType().Name}: {e.Message}\n");
+            }
+
+            lines[doc] = sb.ToString();
+        });
+        File.WriteAllText(report, string.Concat(files.Select(f => lines[Path.GetFileNameWithoutExtension(f)])));
     }
 }

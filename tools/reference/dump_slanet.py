@@ -114,6 +114,17 @@ def main():
     C._blocks = _blocks
     frame_page = [0]
 
+    from myna_ocr import render as R
+
+    def page_level(h):
+        # what render.page_html does to the whole page after joining the blocks, which the stage's table goes through
+        out = h.translate(R._LIG_EXPAND)
+        if R.TXTFIX:
+            out = R._JUNK_HAN.sub(R._junk_han, out)
+        if R.CJK_JOIN:
+            out = R._CJK_SP.sub("", out)
+        return out
+
     def frame_render(page, pi):
         import re
         tbl = [bl for bl in page.blocks if bl.label == "table" and bl.html]
@@ -124,7 +135,7 @@ def main():
             r = frame.get((pi, tuple(sorted(bl.segs))))
             if r is None or not r[1]:
                 continue
-            out += [page.html[last:s0], r[0]]
+            out += [page.html[last:s0], page_level(r[0])]
             last = s1
         return "".join(out) + page.html[last:]
 
@@ -171,7 +182,7 @@ def main():
             final, n = MS.render(page, hook.stash, "piece", True, "aligned", True)
             out_pages.append({"html": page.html, "final_html": final, "frame_html": frame_render(page, pi), "replaced": n,
                               "tables": blocks})
-        json.dump({"tables": tables, "pages": out_pages}, open(os.path.join(a.out, stem + ".json"), "w", encoding="utf-8"),
+        json.dump({"source": os.path.abspath(f), "tables": tables, "pages": out_pages}, open(os.path.join(a.out, stem + ".json"), "w", encoding="utf-8"),
                   ensure_ascii=False, indent=1)
         if arrays:
             np.savez_compressed(os.path.join(a.out, stem + ".npz"), **arrays)

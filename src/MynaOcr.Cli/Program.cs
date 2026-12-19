@@ -28,9 +28,9 @@ internal static class Program
     private const string Usage =
         "usage: myna-ocr [-h] [--models MODELS] [--out OUT] [--json] [--html] [--md] [--overlay] [--pdf] [--format {md,html,json}]\n" +
         "                [--pages PAGES] [--threads THREADS] [--dpi DPI] [--no-math] [--keep-furniture] [--plain] [--merge-tables]\n" +
-        "                [--title-levels] [--no-doc-title] [--classify] [--no-sideways] inputs [inputs ...]\n" +
+        "                [--title-levels] [--no-doc-title] [--classify] [--no-sideways] [--slanet] [--slanet-model F] inputs [inputs ...]\n" +
         "       myna-ocr classify [--models DIR] [--no-model] [--pages N] [--threads N] inputs [inputs ...]\n" +
-        "       myna-ocr bench [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways] inputs [inputs ...]\n" +
+        "       myna-ocr bench [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways] [--slanet] inputs [inputs ...]\n" +
         "       myna-ocr download [--models DIR]";
 
     private const string Help = Usage + @"
@@ -67,6 +67,8 @@ options that are not Python's:
   --classify         classify each page (printed / table / handwritten / photo) and print the verdict
   --no-sideways      do not read a large inked region the upright reading left empty again turned a quarter turn
                      (the sideways fallback is on by default; off, every output equals Python's)
+  --slanet           table structure from PaddleOCR's SLANet_plus, cells filled with Myna's text (off by default)
+  --slanet-model F   the converted slanet_plus.onnx (default: the model folder's, else the MynaOCR.Models package's)
 
 classify: per page, the category a PageRouter routes on and the page-type model's probabilities.
 
@@ -78,7 +80,8 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         public string? Models;
         public string Out = ".";
         public bool Json, Html, Md, Overlay, Pdf;
-        public bool NoMath, KeepFurniture, Classify, NoSideways;
+        public bool NoMath, KeepFurniture, Classify, NoSideways, SlaNet;
+        public string? SlaNetModel;
         public MarkdownOptions Markdown = MarkdownOptions.Default;
         public int Pages;
         public int Threads = 4;
@@ -130,6 +133,8 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--no-doc-title": a.Markdown = a.Markdown with { DocTitle = false }; break;
                 case "--classify": a.Classify = true; break;
                 case "--no-sideways": a.NoSideways = true; break;
+                case "--slanet": a.SlaNet = true; break;
+                case "--slanet-model": a.SlaNetModel = Next(); a.SlaNet = true; if (a.SlaNetModel is null) return Error("argument --slanet-model: expected one argument"); break;
                 case "--models" or "--model-dir": a.Models = Next() ?? (string?)null; if (a.Models is null) return Error($"argument {s}: expected one argument"); break;
                 case "--out": a.Out = Next() ?? ""; if (a.Out.Length == 0) return Error("argument --out: expected one argument"); break;
                 case "--pages":
@@ -157,7 +162,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         {
             ocr = new MynaOCR(new MynaOcrOptions
             {
-                ModelDir = a.Models, Threads = a.Threads, Math = !a.NoMath, ClassifyPages = a.Classify, SidewaysFallback = !a.NoSideways,
+                ModelDir = a.Models, Threads = a.Threads, Math = !a.NoMath, ClassifyPages = a.Classify, SidewaysFallback = !a.NoSideways, SlaNet = a.SlaNet, SlaNetModel = a.SlaNetModel,
                 Markdown = a.Markdown, KeepFurniture = a.KeepFurniture,
             });
         }
@@ -331,7 +336,8 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
     {
         string? models = null;
         int threads = 1, runs = 3;
-        bool math = true, classify = false, sideways = true;
+        bool math = true, classify = false, sideways = true, slanet = false;
+        string? slanetModel = null;
         var files = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -343,12 +349,14 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--no-math": math = false; break;
                 case "--classify": classify = true; break;
                 case "--no-sideways": sideways = false; break;
+                case "--slanet": slanet = true; break;
+                case "--slanet-model": slanetModel = args[++i]; slanet = true; break;
                 default: files.Add(args[i]); break;
             }
         }
 
         if (files.Count == 0) return Error("bench: FILES are required");
-        var conv = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, Math = math, ClassifyPages = classify, SidewaysFallback = sideways }).Converter;
+        var conv = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, Math = math, ClassifyPages = classify, SidewaysFallback = sideways, SlaNet = slanet, SlaNetModel = slanetModel }).Converter;
         foreach (string f in files) foreach (var _ in conv.Convert(f)) { }
         var best = files.ToDictionary(f => f, _ => double.MaxValue);
         var stages = new SortedDictionary<string, double>(StringComparer.Ordinal);

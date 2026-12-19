@@ -32,5 +32,6 @@ the last two). The decoder stays an ONNX `Loop`, which MynaOcr's interpreter run
 ## Shipping
 
 `MynaOcr.Models.csproj` embeds this file as `MynaOcr.Models/slanet_plus.onnx`, so it is extracted with the rest of the
-model folder. With an explicit `ModelDir`, the library reads `<ModelDir>/slanet_plus.onnx`, then the `MynaOCR.Models`
-package's copy, then `MynaOcrOptions.SlaNetModel` if set (which takes precedence over both).
+model folder, and packs this README and `LICENSE` under `models/slanet/`. With `MynaOcrOptions.SlaNet` on, the library
+reads `MynaOcrOptions.SlaNetModel` when it is set; otherwise `slanet_plus.onnx` in the model folder, else the copy in the
+`MynaOCR.Models` package (read from the assembly, also when an explicit `ModelDir` lacks the file).
