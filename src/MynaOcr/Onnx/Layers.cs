@@ -587,10 +587,13 @@ internal static partial class Operators
         {
             Parallelism.For(inPlanes, work, (s, e) =>
             {
+                // Every plane has the same geometry, so the padding (border columns, padding rows, slack) is the
+                // same zeros each time: clear the scratch once, then copy only each row's in-bounds part.
                 float[] pad = System.Buffers.ArrayPool<float>.Shared.Rent(scratch);
+                pad.AsSpan(0, scratch).Clear();
                 for (int ip = s; ip < e; ip++)
                 {
-                    PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, pad, 0, hp);
+                    PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, pad, 0, hp, bordersZero: true);
                     for (int j = 0; j < mult; j++)
                     {
                         Plane(pad, ip, j, 0, p.Oh);
@@ -627,14 +630,20 @@ internal static partial class Operators
     }
 
     /// <summary>Copies rows <c>[y0, y1)</c> of a plane's zero-padded, phase-split layout (the one <see cref="Depthwise"/> reads) into <paramref name="pad"/>.</summary>
-    private static void PadPhases(ReadOnlySpan<float> src, ConvParams p, int hp, int wq, Span<float> pad, int y0, int y1)
+    /// <remarks>With <paramref name="bordersZero"/>, the caller guarantees every position outside the input rows' in-bounds parts already holds zero.</remarks>
+    private static void PadPhases(ReadOnlySpan<float> src, ConvParams p, int hp, int wq, Span<float> pad, int y0, int y1, bool bordersZero = false)
     {
         for (int q = 0; q < p.Sw; q++)
         {
             for (int y = y0; y < y1; y++)
             {
                 int iy = y - p.Pt;
-                PadRow((uint)iy >= (uint)p.H ? default : src.Slice(iy * p.W, p.W), p, q, pad.Slice((q * hp * wq) + (y * wq), wq));
+                if (bordersZero && (uint)iy >= (uint)p.H)
+                {
+                    continue;
+                }
+
+                PadRow((uint)iy >= (uint)p.H ? default : src.Slice(iy * p.W, p.W), p, q, pad.Slice((q * hp * wq) + (y * wq), wq), bordersZero);
             }
         }
     }
@@ -644,7 +653,7 @@ internal static partial class Operators
     /// <c>j·Sw + q</c>, i.e. input column <c>j·Sw + q − Pl</c>, zero outside the row; an empty
     /// <paramref name="row"/> is a padding row (all zeros).
     /// </summary>
-    private static void PadRow(ReadOnlySpan<float> row, ConvParams p, int q, Span<float> dst)
+    private static void PadRow(ReadOnlySpan<float> row, ConvParams p, int q, Span<float> dst, bool bordersZero = false)
     {
         int wq = dst.Length;
         int off = q - p.Pl;
@@ -652,12 +661,20 @@ internal static partial class Operators
         int jhi = Math.Min(wq, ((p.W - 1 - off) / p.Sw) + 1);
         if (row.IsEmpty || jhi <= jlo)
         {
-            dst.Clear();
+            if (!bordersZero)
+            {
+                dst.Clear();
+            }
+
             return;
         }
 
-        dst[..jlo].Clear();
-        dst[jhi..].Clear();
+        if (!bordersZero)
+        {
+            dst[..jlo].Clear();
+            dst[jhi..].Clear();
+        }
+
         if (p.Sw == 1)
         {
             row.Slice(jlo + off, jhi - jlo).CopyTo(dst[jlo..]);
