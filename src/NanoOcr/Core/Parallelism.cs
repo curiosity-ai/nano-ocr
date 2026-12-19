@@ -12,7 +12,7 @@ namespace NanoOcr.Core;
 /// <para>
 /// The setting is ambient (an <see cref="AsyncLocal{T}"/>) rather than a parameter because the
 /// kernels sit several layers below the pipeline. A caller that runs several pages at once —
-/// <c>NanoOCR.PredictMany</c> runs one page per core — scopes the kernels inside each page to
+/// <c>PicoOCR.PredictMany</c> runs one page per core — scopes the kernels inside each page to
 /// a single thread with <see cref="Use(ParallelOptions)"/>, which is how Python's one-process-per-core pool
 /// is reproduced without processes.
 /// </para>
@@ -41,6 +41,51 @@ public static class Parallelism
             int w = Options.MaxDegreeOfParallelism;
             return w <= 0 ? Environment.ProcessorCount : w;
         }
+    }
+
+    /// <summary>Sets the scoped options directly and returns the previous ones (for <see cref="WorkTeam"/>'s helpers).</summary>
+    internal static ParallelOptions? SetScoped(ParallelOptions? options)
+    {
+        ParallelOptions? previous = Scoped.Value;
+        Scoped.Value = options;
+        return previous;
+    }
+
+    /// <summary>
+    /// <c>Parallel.For(0, count, Options, body)</c>, on <see cref="WorkTeam"/> when it is free: its helpers spin
+    /// between regions, so a short region does not wait for parked thread-pool workers to wake. Falls back to
+    /// <see cref="Parallel.For(int, int, ParallelOptions, Action{int})"/> when the team is busy (a nested region, a
+    /// concurrent job) or the degree is unbounded.
+    /// </summary>
+    public static void ForEach(int count, Action<int> body)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        ParallelOptions options = Options;
+        int workers = options.MaxDegreeOfParallelism;
+        if (workers != -1)
+        {
+            workers = Math.Min(workers, count);
+            if (workers <= 1)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    body(i);
+                }
+
+                return;
+            }
+
+            if (WorkTeam.TryRun(count, workers, options, body))
+            {
+                return;
+            }
+        }
+
+        Parallel.For(0, count, options, body);
     }
 
     /// <summary>Makes <paramref name="options"/> the kernels' options until the scope is disposed.</summary>
@@ -113,7 +158,7 @@ public static class Parallelism
     private static void ForChunks(int count, int chunks, Action<int, int> body)
     {
         int size = (count + chunks - 1) / chunks;
-        Parallel.For(0, chunks, Options, c =>
+        ForEach(chunks, c =>
         {
             int start = c * size;
             int end = Math.Min(count, start + size);

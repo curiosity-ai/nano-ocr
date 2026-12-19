@@ -20,13 +20,13 @@ public static class ImageIO
         }
         catch (IOException e)
         {
-            throw new Pipeline.InputException($"{path}: {e.Message}", e);
+            throw new InputException($"{path}: {e.Message}", e);
         }
 
         List<GrayImage> pages = Decode(bytes);
         if (pages.Count == 0)
         {
-            throw new Pipeline.InputException($"{path}: not a PDF or a readable image");
+            throw new InputException($"{path}: not a PDF or a readable image");
         }
 
         return pages;
@@ -41,6 +41,12 @@ public static class ImageIO
         }
 
         var pages = new List<GrayImage>();
+        if (JpegDecoder.IsJpeg(bytes) && JpegDecoder.DecodeGray(bytes) is { } jpeg)
+        {
+            pages.Add(jpeg);   // libjpeg's own grayscale output, as OpenCV asks for it
+            return pages;
+        }
+
         using var data = SKData.CreateCopy(bytes);
         using SKCodec? codec = SKCodec.Create(data);
         if (codec is null)

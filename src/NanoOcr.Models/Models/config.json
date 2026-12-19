@@ -1,0 +1,11 @@
+{
+  "model_type": "myna-ocr",
+  "version": "1.0.0",
+  "format": "onnx",
+  "runtime": "cpu",
+  "networks": 21,
+  "stored_weights": 11014887,
+  "license": "apache-2.0",
+  "code": "https://github.com/BevinV/myna-ocr",
+  "install": "pip install myna-ocr"
+}

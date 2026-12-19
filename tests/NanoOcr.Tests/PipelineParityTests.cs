@@ -1,216 +1,139 @@
 using System.Text.Json;
-using NanoOcr.Imaging;
 using NanoOcr.Onnx;
-using NanoOcr.Pdf;
-using NanoOcr.Pipeline;
-using Xunit;
 
 namespace NanoOcr.Tests;
 
 /// <summary>
-/// The C# pipeline against the Python reference, stage by stage, on the test corpus (fixtures from
-/// <c>tools/reference/dump_pipeline.py</c>). Each stage is fed the reference's own input where
-/// that isolates it — recognition reads the reference's boxes — and the whole page is compared at
-/// the end.
+/// End-to-end parity (the acceptance test of the port): every document of tests/data converted by the C#
+/// <see cref="Converter"/> against Python's final output (tests/fixtures/trace/&lt;doc&gt;/pages.json, written by
+/// tools/reference/trace_models.py): each page's HTML byte for byte, and its page JSON (export.page_json) value for value,
+/// numbers compared as Python wrote them.
+/// <para><b>Replay</b>: the models serve onnxruntime's recorded outputs and every feed is checked, so the orchestration is
+/// proven independently of the interpreter. <b>Interpreter</b>: the same with this library's own ONNX interpreter.</para>
 /// </summary>
-public class PipelineParityTests(ITestOutputHelper output)
+public sealed class PipelineParityTests
 {
-    private static readonly Lazy<NanoOcrEngine> Engine = new(() => new NanoOcrEngine(new EngineOptions { Markdown = MarkdownOptions.Reference }));
-    private static readonly Lazy<NanoOcrEngine> MathEngine = new(() => new NanoOcrEngine(new EngineOptions { Math = true, Markdown = MarkdownOptions.Reference }));
-
-    public static TheoryData<string> Images => ["page_two_column", "page_rotated", "page_skewed", "page_chinese", "page_math"];
-
-    public static TheoryData<string> Pdfs => ["digital", "scanned"];
-
-    private static JsonDocument? Reference(string name, string suffix = ".json")
+    public static TheoryData<string> Documents()
     {
-        string path = Path.Combine(TestData.Pipeline, name + suffix);
-        return File.Exists(path) ? JsonDocument.Parse(File.ReadAllText(path)) : null;
+        var d = new TheoryData<string>();
+        foreach (string doc in new[]
+                 {
+                     "arxiv_math", "digital", "multipage_g4", "page_chinese", "page_math", "page_rotated", "page_skewed",
+                     "page_two_column", "scanned", "synth_arabic", "synth_cyrillic_greek", "synth_formula", "synth_hindi",
+                     "synth_korean", "synth_table",
+                 })
+            d.Add(doc);
+        return d;
     }
 
-    private static GrayImage ToGray(Tensor t) =>
-        new(t.Shape[1], t.Shape[0], t.ToLongArray().Select(v => (byte)v).ToArray());
-
-    [Theory]
-    [MemberData(nameof(Images))]
-    public void ImageStagesMatch(string name)
+    internal static string DocumentPath(string doc)
     {
-        using JsonDocument? reference = Reference(name);
-        Assert.SkipWhen(reference is null, "Pipeline fixtures missing; run tools/reference/dump_pipeline.py.");
-        JsonElement r = reference!.RootElement;
-        Dictionary<string, Tensor> arrays = Npz.Load(Path.Combine(TestData.Pipeline, name + ".npz"));
-        GrayImage gray = ImageIO.ReadPages(Path.Combine(TestData.Documents, name + ".png"))[0];
-        NanoOcrEngine engine = Engine.Value;
-
-        // Orientation and deskew: the upright page must be byte-identical.
-        Assert.Equal(r.GetProperty("orientation").GetInt32(), engine.Orientation(gray));
-        (GrayImage up, _, double skew) = engine.Upright(gray);
-        Assert.Equal(r.GetProperty("skew").GetDouble(), skew, 9);
-        GrayImage refUp = ToGray(arrays["upright"]);
-        Assert.Equal(refUp.Width, up.Width);
-        Assert.Equal(refUp.Height, up.Height);
-        Assert.True(refUp.Pixels.AsSpan().SequenceEqual(up.Pixels), "upright page differs");
-
-        // Detection.
-        List<LineBox> boxes = engine.Detect(up);
-        float[] refBoxes = arrays["boxes"].ToFloatArray();
-        int n = refBoxes.Length / 5;
-        Assert.Equal(n, boxes.Count);
-        double worst = 0;
-        for (int i = 0; i < n; i++)
-        {
-            float[] mine = [boxes[i].X0, boxes[i].Y0, boxes[i].X1, boxes[i].Y1, boxes[i].Score];
-            for (int c = 0; c < 5; c++)
-            {
-                worst = Math.Max(worst, Math.Abs(mine[c] - refBoxes[(i * 5) + c]));
-            }
-        }
-
-        output.WriteLine($"{name}: {n} boxes, worst coordinate difference {worst:E2} px");
-        Assert.True(worst < 0.01, $"box coordinates differ by {worst}");
-
-        // Recognition on the reference's own boxes.
-        var refLineBoxes = Enumerable.Range(0, n).Select(i => new LineBox(refBoxes[i * 5], refBoxes[(i * 5) + 1], refBoxes[(i * 5) + 2], refBoxes[(i * 5) + 3], refBoxes[(i * 5) + 4])).ToList();
-        LineReading[] rec = engine.Recognize(up, refLineBoxes);
-        JsonElement[] refRec = r.GetProperty("rec").EnumerateArray().ToArray();
-        Assert.Equal(refRec.Length, rec.Length);
-        double worstConf = 0;
-        for (int i = 0; i < rec.Length; i++)
-        {
-            Assert.Equal(refRec[i].GetProperty("text").GetString(), rec[i].Text);
-            worstConf = Math.Max(worstConf, Math.Abs(refRec[i].GetProperty("conf").GetDouble() - rec[i].Conf));
-            JsonElement[] toks = refRec[i].GetProperty("tokens").EnumerateArray().ToArray();
-            Assert.Equal(toks.Length, rec[i].Tokens.Count);
-            for (int k = 0; k < toks.Length; k++)
-            {
-                JsonElement[] t = toks[k].EnumerateArray().ToArray();
-                if (t[0].ValueKind == JsonValueKind.String)
-                {
-                    Assert.Equal(t[0].GetString(), rec[i].Tokens[k].Text);
-                }
-                else
-                {
-                    Assert.Equal(t[0].GetInt32(), rec[i].Tokens[k].Id);
-                }
-
-                Assert.Equal(t[1].GetDouble(), rec[i].Tokens[k].X, 6);
-            }
-        }
-
-        output.WriteLine($"{name}: {rec.Length} lines recognized identically; worst confidence difference {worstConf:E2}");
-        Assert.True(worstConf < 1e-4);
-
-        // The whole page.
-        ComparePage(r.GetProperty("page"), engine.Process(gray), name);
-    }
-
-    [Fact]
-    public void MathPageMatches()
-    {
-        using JsonDocument? reference = Reference("page_math", ".math.json");
-        Assert.SkipWhen(reference is null, "Pipeline fixtures missing; run tools/reference/dump_pipeline.py.");
-        GrayImage gray = ImageIO.ReadPages(Path.Combine(TestData.Documents, "page_math.png"))[0];
-        ComparePage(reference!.RootElement.GetProperty("page"), MathEngine.Value.Process(gray), "page_math (math)");
+        string dir = TestData.Documents ?? throw Xunit.Sdk.SkipException.ForSkip("tests/data not found");
+        string? f = Directory.EnumerateFiles(dir).FirstOrDefault(p => Path.GetFileNameWithoutExtension(p) == doc);
+        return f ?? throw Xunit.Sdk.SkipException.ForSkip($"document {doc} not found");
     }
 
     [Theory]
-    [MemberData(nameof(Pdfs))]
-    public void PdfMatches(string name)
+    [MemberData(nameof(Documents))]
+    public void Replay(string doc)
     {
-        using JsonDocument? reference = Reference(name);
-        Assert.SkipWhen(reference is null, "Pipeline fixtures missing; run tools/reference/dump_pipeline.py.");
-        JsonElement r = reference!.RootElement;
-        Dictionary<string, Tensor> renders = Npz.Load(Path.Combine(TestData.Pipeline, name + ".npz"));
-        string path = Path.Combine(TestData.Documents, name + ".pdf");
-        using (PdfDocument doc = PdfDocument.Open(path))
+        string models = TestData.RequireModels();
+        var replay = new ReplayModels(doc, models);
+        var diffs = Compare(doc, new Converter(models, 1, replay));
+        // glyphtree's neighbour slots: Python's NumPy fallback breaks distance ties with np.argpartition (CPU-dependent),
+        // the port toward the lower index, as native/gtnb.c does (see MathTests.MathReaderMatchesPipelineTrace)
+        bool Tie(string m) => m.StartsWith("glyphtree", StringComparison.Ordinal) && (m.Contains(") nb: ") || m.Contains(") ef: "));
+        var other = replay.Mismatches.Where(m => !Tie(m)).ToList();
+        TestContext.Current.TestOutputHelper?.WriteLine($"{doc}: {replay.Mismatches.Count - other.Count} tie-dependent glyphtree feed differences");
+        Assert.True(other.Count == 0, "feeds differ from Python's:\n" + string.Join("\n", other.Take(30)));
+        Assert.True(diffs.Count == 0, string.Join("\n", diffs.Take(30)));
+        replay.Mismatches.RemoveAll(Tie);
+        replay.AssertAllConsumed();
+    }
+
+    [Theory]
+    [MemberData(nameof(Documents))]
+    public void Interpreter(string doc)
+    {
+        string models = TestData.RequireModels();
+        TestData.RequireFixture(Path.Combine("trace", doc, "pages.json"));
+        var diffs = Compare(doc, new Converter(models, 0, new ModelProvider()), confTolerance: 1e-4);
+        // a line confidence is a mean of model probabilities, written rounded to 4 places: interpreter float noise can move
+        // it across a rounding boundary (multipage_g4 line 24: Python 0.98405918, the interpreter 0.98404692 -> 0.9841 / 0.984)
+        foreach (string n in diffs.Where(d => d.StartsWith("note:", StringComparison.Ordinal)))
+            TestContext.Current.TestOutputHelper?.WriteLine(n);
+        diffs.RemoveAll(d => d.StartsWith("note:", StringComparison.Ordinal));
+        Assert.True(diffs.Count == 0, string.Join("\n", diffs.Take(30)));
+    }
+
+    internal static List<string> Compare(string doc, Converter conv, double confTolerance = 0, string traceRoot = "trace")
+    {
+        string path = DocumentPath(doc);
+        using JsonDocument want = JsonDocument.Parse(File.ReadAllText(TestData.RequireFixture(Path.Combine(traceRoot, doc, "pages.json"))));
+        var pages = conv.Convert(path).ToList();
+        var diffs = new List<string>();
+        var wp = want.RootElement.EnumerateArray().ToList();
+        if (wp.Count != pages.Count) diffs.Add($"{doc}: {pages.Count} pages, Python {wp.Count}");
+        for (int k = 0; k < System.Math.Min(wp.Count, pages.Count); k++)
         {
-            JsonElement[] layers = r.GetProperty("layers").EnumerateArray().ToArray();
-            Assert.Equal(layers.Length, doc.PageCount);
-            for (int i = 0; i < doc.PageCount; i++)
-            {
-                using PdfPage page = doc.GetPage(i);
-                GrayImage render = page.Render(200 / 72.0);
-                GrayImage refRender = ToGray(renders[$"render{i}"]);
-                Assert.Equal(refRender.Width, render.Width);
-                Assert.Equal(refRender.Height, render.Height);
-                int diff = 0, worst = 0;
-                for (int p = 0; p < render.Pixels.Length; p++)
-                {
-                    int d = Math.Abs(render.Pixels[p] - refRender.Pixels[p]);
-                    diff += d > 0 ? 1 : 0;
-                    worst = Math.Max(worst, d);
-                }
-
-                output.WriteLine($"{name} page {i + 1}: render differs from pypdfium2's on {diff} of {render.Pixels.Length} pixels (worst {worst})");
-
-                TextLayerResult tl = TextLayer.Read(page, page.Render(1.0), 1.0);
-                JsonElement layer = layers[i];
-                Assert.Equal(layer.GetProperty("trusted").GetBoolean(), tl.Trusted);
-                Assert.Equal(layer.GetProperty("reason").GetString(), tl.Reason);
-                JsonElement[] runs = layer.GetProperty("runs").EnumerateArray().ToArray();
-                Assert.Equal(runs.Length, tl.Lines.Count);
-                for (int k = 0; k < runs.Length; k++)
-                {
-                    Assert.Equal(runs[k].GetProperty("text").GetString(), tl.Lines[k].Text);
-                    double[] bbox = runs[k].GetProperty("bbox").EnumerateArray().Select(e => e.GetDouble()).ToArray();
-                    for (int c = 0; c < 4; c++)
-                    {
-                        Assert.Equal(bbox[c], tl.Lines[k].BBox[c], 3);
-                    }
-                }
-            }
+            var (index, page) = pages[k];
+            string html = wp[k].GetProperty("html").GetString()!;
+            if (page.Html != html) diffs.Add($"{doc} p{index} html differs:\n{FirstDiff(page.Html, html)}");
+            using JsonDocument got = JsonDocument.Parse(PyJson.Dumps(Export.PageJson(page, index), 1));
+            JsonDiff($"{doc} p{index} json", got.RootElement, wp[k].GetProperty("json"), diffs, confTolerance);
         }
 
-        foreach (var (mode, key) in new[] { (ConvertMode.Auto, "auto"), (ConvertMode.Ocr, "ocr") })
+        return diffs;
+    }
+
+    private static string FirstDiff(string a, string b)
+    {
+        int i = 0;
+        while (i < a.Length && i < b.Length && a[i] == b[i]) i++;
+        int s = System.Math.Max(0, i - 120);
+        return $"  C#     ...{a[s..System.Math.Min(a.Length, i + 200)]}\n  Python ...{b[s..System.Math.Min(b.Length, i + 200)]}";
+    }
+
+    internal static void JsonDiff(string at, JsonElement got, JsonElement want, List<string> diffs, double confTolerance = 0)
+    {
+        if (diffs.Count > 60) return;
+        if (got.ValueKind != want.ValueKind)
         {
-            var converter = new DocumentConverter(Engine.Value, mode: mode);
-            var pages = converter.Convert(path).Select(p => p.Page).ToList();
-            JsonElement[] refPages = r.GetProperty(key).EnumerateArray().ToArray();
-            Assert.Equal(refPages.Length, pages.Count);
-            for (int i = 0; i < pages.Count; i++)
+            diffs.Add($"{at}: {got.GetRawText()} vs Python {want.GetRawText()}");
+            return;
+        }
+
+        switch (want.ValueKind)
+        {
+            case JsonValueKind.Object:
             {
-                ComparePage(refPages[i], pages[i], $"{name} {key} page {i + 1}");
+                var gk = got.EnumerateObject().Select(p => p.Name).ToList();
+                var wk = want.EnumerateObject().Select(p => p.Name).ToList();
+                if (!gk.SequenceEqual(wk)) diffs.Add($"{at}: keys [{string.Join(",", gk)}] vs Python [{string.Join(",", wk)}]");
+                foreach (JsonProperty p in want.EnumerateObject())
+                    if (got.TryGetProperty(p.Name, out JsonElement g)) JsonDiff($"{at}.{p.Name}", g, p.Value, diffs, confTolerance);
+                break;
             }
+
+            case JsonValueKind.Array:
+            {
+                int n = got.GetArrayLength(), m = want.GetArrayLength();
+                if (n != m) diffs.Add($"{at}: {n} items vs Python {m}");
+                for (int i = 0; i < System.Math.Min(n, m); i++) JsonDiff($"{at}[{i}]", got[i], want[i], diffs, confTolerance);
+                break;
+            }
+
+            case JsonValueKind.String:
+                if (got.GetString() != want.GetString()) diffs.Add($"{at}: \"{Trunc(got.GetString())}\" vs Python \"{Trunc(want.GetString())}\"");
+                break;
+            default:
+                if (got.GetRawText() == want.GetRawText()) break;
+                bool conf = at.EndsWith(".conf", StringComparison.Ordinal) && want.ValueKind == JsonValueKind.Number
+                            && System.Math.Abs(got.GetDouble() - want.GetDouble()) <= confTolerance + 1e-12;
+                diffs.Add($"{(conf ? "note: " : "")}{at}: {got.GetRawText()} vs Python {want.GetRawText()}");
+                break;
         }
     }
 
-    private void ComparePage(JsonElement expected, Page actual, string label)
-    {
-        Assert.Equal(expected.GetProperty("source").GetString(), actual.Source);
-        Assert.Equal(expected.GetProperty("rotation").GetInt32(), actual.Rotation);
-        Assert.Equal(expected.GetProperty("skew").GetDouble(), actual.Skew);
-        Assert.Equal(expected.GetProperty("note").GetString(), actual.Note);
-        JsonElement[] lines = expected.GetProperty("lines").EnumerateArray().ToArray();
-        Assert.Equal(lines.Length, actual.Lines.Count);
-        double worstBox = 0, worstConf = 0;
-        for (int i = 0; i < lines.Length; i++)
-        {
-            Assert.Equal(lines[i].GetProperty("text").GetString(), actual.Lines[i].Text);
-            double[] box = lines[i].GetProperty("box").EnumerateArray().Select(e => e.GetDouble()).ToArray();
-            for (int c = 0; c < 4; c++)
-            {
-                worstBox = Math.Max(worstBox, Math.Abs(box[c] - actual.Lines[i].Box[c]));
-            }
-
-            worstConf = Math.Max(worstConf, Math.Abs(lines[i].GetProperty("conf").GetDouble() - actual.Lines[i].Conf));
-        }
-
-        Assert.Equal(expected.GetProperty("markdown").GetString(), actual.Markdown);
-        JsonElement[] blocks = expected.GetProperty("blocks").EnumerateArray().ToArray();
-        Assert.Equal(blocks.Length, actual.Blocks.Count);
-        for (int i = 0; i < blocks.Length; i++)
-        {
-            Assert.Equal(blocks[i].GetProperty("label").GetString(), actual.Blocks[i].Label);
-            Assert.Equal(blocks[i].GetProperty("text").GetString(), actual.Blocks[i].Text);
-            double[] bbox = blocks[i].GetProperty("bbox").EnumerateArray().Select(e => e.GetDouble()).ToArray();
-            for (int c = 0; c < 4; c++)
-            {
-                worstBox = Math.Max(worstBox, Math.Abs(bbox[c] - actual.Blocks[i].BBox[c]));
-            }
-        }
-
-        output.WriteLine($"{label}: {lines.Length} lines and {blocks.Length} blocks match; markdown identical; worst box difference {worstBox:0.###} px, worst confidence difference {worstConf:0.####}");
-        Assert.True(worstBox <= 0.1 + 1e-9, $"boxes differ by {worstBox} px");
-        Assert.True(worstConf <= 2e-4, $"confidences differ by {worstConf}");
-    }
+    private static string Trunc(string? s) => s is null ? "null" : s.Length > 300 ? s[..300] + "..." : s;
 }

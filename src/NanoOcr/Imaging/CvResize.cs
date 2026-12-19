@@ -33,7 +33,7 @@ public enum Interpolation
 /// <item>A linear shrink by exactly 2 is turned into an area shrink, as OpenCV does.</item>
 /// </list>
 /// </remarks>
-public static class CvResize
+public static partial class CvResize
 {
     private const int CoefBits = 11;
     private const int CoefScale = 1 << CoefBits;
@@ -54,7 +54,7 @@ public static class CvResize
     }
 
     /// <summary>
-    /// <see cref="Resize"/> into an existing image of the target size (a pooled one, say); every
+    /// <see cref="Resize(GrayImage, int, int, Interpolation)"/> into an existing image of the target size (a pooled one, say); every
     /// pixel of <paramref name="dst"/> is written.
     /// </summary>
     internal static void ResizeInto(GrayImage src, GrayImage dst, Interpolation interpolation)

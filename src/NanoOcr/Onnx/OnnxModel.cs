@@ -57,6 +57,12 @@ public sealed class OnnxNode
     /// <summary>Attributes by name.</summary>
     public Dictionary<string, OnnxAttribute> Attributes { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The nodes a fused node replaced, in order, where its kernel needs them (<c>ConvChain</c>).</summary>
+    internal OnnxNode[]? Stages { get; set; }
+
+    /// <summary>A kernel bound to this node at load (control flow, which carries compiled subgraphs).</summary>
+    internal Operators.Kernel? Bound { get; set; }
+
     /// <summary>An integer attribute, or <paramref name="fallback"/>.</summary>
     public long Int(string name, long fallback) => Attributes.TryGetValue(name, out var a) ? a.I : fallback;
 

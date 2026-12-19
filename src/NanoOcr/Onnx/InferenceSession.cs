@@ -18,15 +18,46 @@ public sealed class InferenceSession
     private readonly List<OnnxNode> _fusedNodes;
     private readonly Operators.Kernel[] _fusedKernels;
 
+    private readonly string[] _inputs;
+
     /// <summary>Creates a session over a parsed model.</summary>
     public InferenceSession(OnnxModel model)
+        : this(model, model.Graph, null)
+    {
+    }
+
+    /// <summary>
+    /// A session over <paramref name="graph"/>. For a control-flow subgraph, <paramref name="outer"/> is the
+    /// enclosing graph's constants: a name the subgraph reads from the outer scope becomes one of this
+    /// session's constants when the outer graph holds it as a constant, and an input otherwise (the
+    /// <c>If</c> node passes those in, see <see cref="ControlFlow"/>).
+    /// </summary>
+    private InferenceSession(OnnxModel model, OnnxGraph graph, IReadOnlyDictionary<string, Tensor>? outer)
     {
         Model = model;
-        _graph = model.Graph;
+        _graph = graph;
         foreach (var (name, t) in _graph.Initializers)
         {
             _constants[name] = t;
         }
+
+        var inputs = _graph.Inputs.Select(i => i.Name).ToList();
+        if (outer is not null)
+        {
+            foreach (string name in ControlFlow.FreeNames(graph))
+            {
+                if (outer.TryGetValue(name, out Tensor? c))
+                {
+                    _constants[name] = c;
+                }
+                else
+                {
+                    inputs.Add(name);
+                }
+            }
+        }
+
+        _inputs = [.. inputs];
 
         foreach (OnnxNode node in _graph.Nodes)
         {
@@ -40,6 +71,28 @@ public sealed class InferenceSession
         }
 
         FoldConstants();
+        for (int i = 0; i < _nodes.Count; i++)
+        {
+            if (_nodes[i].OpType == "If" && _nodes[i].Domain is "" or "ai.onnx")
+            {
+                _nodes[i] = ControlFlow.BindIf(_nodes[i], g =>
+                {
+                    var branch = new InferenceSession(model, g, _constants);
+                    _branches.Add(branch);
+                    return branch;
+                });
+            }
+            else if (_nodes[i].OpType == "Loop" && _nodes[i].Domain is "" or "ai.onnx")
+            {
+                _nodes[i] = ControlFlow.BindLoop(_nodes[i], g =>
+                {
+                    var body = new InferenceSession(model, g, _constants);
+                    _branches.Add(body);
+                    return body;
+                });
+            }
+        }
+
         _kernels = new Operators.Kernel[_nodes.Count];
         for (int i = 0; i < _nodes.Count; i++)
         {
@@ -56,11 +109,11 @@ public sealed class InferenceSession
         }
 
         _graphOutputs = new HashSet<string>(_graph.Outputs.Select(o => o.Name), StringComparer.Ordinal);
-        _fusedNodes = FuseSoftmaxPeak(Fuse(_nodes, _graphOutputs), _graphOutputs, _constants);
+        _fusedNodes = FuseMatMulBias(FuseGatherExpanded(FuseSoftmaxPeak(FuseMatMulSoftmax(FuseConvChain(Fuse(_nodes, _graphOutputs, _constants), _graphOutputs, _constants), _graphOutputs, _constants), _graphOutputs, _constants), _graphOutputs), _graphOutputs, _constants);
         _fusedKernels = _fusedNodes.Select(n => Operators.Resolve(n)!).ToArray();
         _plan = new Lazy<Plan>(() => BuildPlan(_nodes));
         _fusedPlan = new Lazy<Plan>(() => BuildPlan(_fusedNodes));
-        InputNames = _graph.Inputs.Select(i => i.Name).ToArray();
+        InputNames = _inputs;
         OutputNames = _graph.Outputs.Select(o => o.Name).ToArray();
     }
 
@@ -86,7 +139,21 @@ public sealed class InferenceSession
     public IReadOnlyList<OnnxNode> FusedNodes => _fusedNodes;
 
     /// <summary>Accumulates time per operator type when set (thread-safe; concurrent runs add up).</summary>
-    public Dictionary<string, double>? Profile { get; set; }
+    public Dictionary<string, double>? Profile
+    {
+        get => _profile;
+        set
+        {
+            _profile = value;
+            foreach (InferenceSession branch in _branches)
+            {
+                branch.Profile = value;
+            }
+        }
+    }
+
+    private Dictionary<string, double>? _profile;
+    private readonly List<InferenceSession> _branches = [];
 
     /// <summary>
     /// Runs the graph. Returns the graph outputs, in <see cref="OutputNames"/> order. The caller
@@ -99,10 +166,25 @@ public sealed class InferenceSession
     /// graph as written, without fusion, so that every node output exists.
     /// </param>
     public Tensor[] Run(IReadOnlyDictionary<string, Tensor> inputs, Action<string, Tensor>? observer = null) =>
-        observer is null ? Run(inputs, _fusedNodes, _fusedKernels, _fusedPlan.Value, null) : Run(inputs, _nodes, _kernels, _plan.Value, observer);
+        observer is null && !Unfused.Value ? Run(inputs, _fusedNodes, _fusedKernels, _fusedPlan.Value, null) : Run(inputs, _nodes, _kernels, _plan.Value, observer);
 
-    /// <summary>Runs the graph as written, without fusion (for comparing the two).</summary>
-    public Tensor[] RunUnfused(IReadOnlyDictionary<string, Tensor> inputs) => Run(inputs, _nodes, _kernels, _plan.Value, null);
+    /// <summary>Runs the graph as written, without fusion (for comparing the two), control-flow branches included.</summary>
+    public Tensor[] RunUnfused(IReadOnlyDictionary<string, Tensor> inputs)
+    {
+        bool outer = Unfused.Value;
+        Unfused.Value = true;
+        try
+        {
+            return Run(inputs, _nodes, _kernels, _plan.Value, null);
+        }
+        finally
+        {
+            Unfused.Value = outer;
+        }
+    }
+
+    /// <summary>Set while <see cref="RunUnfused"/> runs, so an <c>If</c> branch runs unfused too.</summary>
+    private static readonly AsyncLocal<bool> Unfused = new();
 
     private Tensor[] Run(IReadOnlyDictionary<string, Tensor> inputs, List<OnnxNode> nodes, Operators.Kernel[] kernels, Plan plan, Action<string, Tensor>? observer)
     {
@@ -113,9 +195,9 @@ public sealed class InferenceSession
             values[slot] = t;
         }
 
-        for (int i = 0; i < _graph.Inputs.Count; i++)
+        for (int i = 0; i < _inputs.Length; i++)
         {
-            string name = _graph.Inputs[i].Name;
+            string name = _inputs[i];
             if (!inputs.TryGetValue(name, out Tensor? t))
             {
                 throw new ArgumentException($"Missing graph input '{name}'.", nameof(inputs));
@@ -166,7 +248,7 @@ public sealed class InferenceSession
             if (Profile is not null)
             {
                 double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                string key = node.OpType is "MatMul" or "Transpose" or "Gather" ? $"{node.OpType} {string.Join("x", args[0]!.Shape)}*{string.Join("x", args.Count > 1 && args[1] is not null ? args[1]!.Shape : [])}" : node.OpType is "Mul" ? $"Mul {string.Join("x", args[0]!.Shape)}*{string.Join("x", args[1]!.Shape)}" : node.OpType == "Conv"
+                string key = node.OpType is "MatMul" or "Transpose" or "Gather" or "GatherElements" or "ScatterElements" or "Expand" or "ReduceSum" or "Where" or "Attention" or "TopK" ? $"{node.OpType} {string.Join("x", args[0]!.Shape)}*{string.Join("x", args.Count > 1 && args[1] is not null ? args[1]!.Shape : [])}" : node.OpType is "Mul" ? $"Mul {string.Join("x", args[0]!.Shape)}*{string.Join("x", args[1]!.Shape)}" : node.OpType == "Conv"
                     ? $"Conv {string.Join("x", node.Ints("kernel_shape") ?? [])} g{node.Int("group", 1)} {string.Join("x", args[0]!.Shape)}"
                     : node.OpType;
                 Dictionary<string, double>? profile = Profile;
@@ -278,7 +360,7 @@ public sealed class InferenceSession
             plan.Constants.Add((Slot(name), t));
         }
 
-        plan.InputSlots = _graph.Inputs.Select(i => Slot(i.Name)).ToArray();
+        plan.InputSlots = _inputs.Select(Slot).ToArray();
         plan.NodeInputs = nodes.Select(n => n.Inputs.Select(x => x.Length == 0 ? -1 : Slot(x)).ToArray()).ToArray();
         plan.NodeOutputs = nodes.Select(n => n.Outputs.Select(x => x.Length == 0 ? -1 : Slot(x)).ToArray()).ToArray();
         plan.OutputSlots = _graph.Outputs.Select(o => Slot(o.Name)).ToArray();
@@ -325,7 +407,7 @@ public sealed class InferenceSession
     /// identical, minus a full write and re-read of every intermediate tensor. The fused node takes
     /// the place of the last node it absorbed, where the residual is known to exist.
     /// </summary>
-    private static List<OnnxNode> Fuse(List<OnnxNode> nodes, HashSet<string> graphOutputs)
+    private static List<OnnxNode> Fuse(List<OnnxNode> nodes, HashSet<string> graphOutputs, Dictionary<string, Tensor> constants)
     {
         var readers = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         for (int i = 0; i < nodes.Count; i++)
@@ -373,7 +455,7 @@ public sealed class InferenceSession
 
             string value = conv.Outputs[0];
             int at = i;
-            string? residual = null, gate = null, mask = null, input = conv.Inputs[0];
+            string? residual = null, gate = null, mask = null, scale = null, input = conv.Inputs[0];
             string act = "";
 
             // Input side: Mul(x, sigmoid(...)) read only by this convolution — a squeeze-excite
@@ -389,10 +471,23 @@ public sealed class InferenceSession
                     removed[gi] = true;
                 }
             }
-            if (SoleReader(value, out int j) && !removed[j] && nodes[j].OpType == "Add" && Default(nodes[j]) && nodes[j].Inputs.Count == 2
+            // Mul(y, s) with a constant s of one value per output channel ([M, 1, 1], the scale of a bias-free
+            // convolution): applied to each finished stretch before anything else that follows.
+            if (SoleReader(value, out int j) && !removed[j] && nodes[j].OpType == "Mul" && Default(nodes[j]) && nodes[j].Inputs.Count == 2
+                && nodes[j].Inputs[0] != nodes[j].Inputs[1] && constants.TryGetValue(nodes[j].Inputs[0] == value ? nodes[j].Inputs[1] : nodes[j].Inputs[0], out Tensor? sc)
+                && IsChannelScale(sc, constants.TryGetValue(conv.Inputs[1], out Tensor? w) ? w : null))
+            {
+                scale = nodes[j].Inputs[0] == value ? nodes[j].Inputs[1] : nodes[j].Inputs[0];
+                removed[at] = at != i || removed[at];
+                value = nodes[j].Outputs[0];
+                at = j;
+            }
+
+            if (SoleReader(value, out j) && !removed[j] && nodes[j].OpType == "Add" && Default(nodes[j]) && nodes[j].Inputs.Count == 2
                 && nodes[j].Inputs[0] != nodes[j].Inputs[1])
             {
                 residual = nodes[j].Inputs[0] == value ? nodes[j].Inputs[1] : nodes[j].Inputs[0];
+                removed[at] = at != i || removed[at];
                 value = nodes[j].Outputs[0];
                 at = j;
             }
@@ -400,6 +495,7 @@ public sealed class InferenceSession
             if (SoleReader(value, out j) && !removed[j] && nodes[j].OpType is "HardSwish" or "Relu" or "Sigmoid" && Default(nodes[j]))
             {
                 act = nodes[j].OpType;
+                removed[at] = at != i || removed[at];
                 value = nodes[j].Outputs[0];
                 at = j;
             }
@@ -422,7 +518,7 @@ public sealed class InferenceSession
             var fused = new OnnxNode { Name = conv.Name, OpType = "Conv", Domain = conv.Domain };
             fused.Inputs.Add(input);
             fused.Inputs.AddRange(conv.Inputs.Skip(1));
-            string?[] extra = [residual, gate, mask];
+            string?[] extra = [residual, gate, mask, scale];
             int last = Array.FindLastIndex(extra, e => e is not null);
             if (last >= 0)
             {
@@ -472,6 +568,258 @@ public sealed class InferenceSession
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Two or more convolutions over single channels in a row — a one-channel stem with several filters or a depthwise
+    /// convolution, then depthwise convolutions with one filter per channel — each with at most a fused activation
+    /// (not a sigmoid) and each read only by the next, become one <c>ConvChain</c> (see <c>Operators.ConvChain</c>),
+    /// computed a band of rows at a time. It takes the place of the last convolution.
+    /// </summary>
+    private static List<OnnxNode> FuseConvChain(List<OnnxNode> nodes, HashSet<string> graphOutputs, Dictionary<string, Tensor> constants)
+    {
+        var readers = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            foreach (string input in nodes[i].Inputs.Where(v => v.Length > 0))
+            {
+                (readers.TryGetValue(input, out var l) ? l : readers[input] = []).Add(i);
+            }
+        }
+
+        int Sole(string v) => !graphOutputs.Contains(v) && readers.TryGetValue(v, out var l) && l.Count == 1 ? l[0] : -1;
+
+        // A plain 2-D convolution with constant weights and nothing fused but an activation; its weights' shape.
+        int[]? Weights(OnnxNode n)
+        {
+            if (n.OpType != "Conv" || n.Domain is not ("" or "ai.onnx") || n.Inputs.Count is < 2 or > 3 || n.Outputs.Count != 1
+                || n.Str(Operators.FusedActivation, "") == "Sigmoid" || n.Str("auto_pad", "NOTSET") != "NOTSET"
+                || !constants.TryGetValue(n.Inputs[1], out Tensor? w) || w.Rank != 4 || w.Shape[1] != 1
+                || n.Inputs.Count == 3 && n.Inputs[2].Length > 0 && !constants.ContainsKey(n.Inputs[2]))
+            {
+                return null;
+            }
+
+            return w.Shape;
+        }
+
+        var removed = new bool[nodes.Count];
+        var replacement = new OnnxNode?[nodes.Count];
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (removed[i] || Weights(nodes[i]) is not { } w0)
+            {
+                continue;
+            }
+
+            // First: a one-channel stem (group 1, weights [M, 1, kh, kw]) or a depthwise convolution (group = M).
+            long g0 = nodes[i].Int("group", 1);
+            if (g0 != 1 && g0 != w0[0])
+            {
+                continue;
+            }
+
+            var chain = new List<int> { i };
+            int channels = w0[0];
+            while (Sole(nodes[chain[^1]].Outputs[0]) is var next and >= 0 && !removed[next] && Weights(nodes[next]) is { } w
+                && nodes[next].Inputs[0] == nodes[chain[^1]].Outputs[0] && w[0] == channels && nodes[next].Int("group", 1) == channels)
+            {
+                chain.Add(next);
+            }
+
+            if (chain.Count < 2)
+            {
+                continue;
+            }
+
+            OnnxNode lastNode = nodes[chain[^1]];
+            var fused = new OnnxNode { Name = lastNode.Name + "/ConvChain", OpType = "ConvChain", Domain = Operators.FusedDomain };
+            fused.Inputs.Add(nodes[i].Inputs[0]);
+            foreach (int c in chain)
+            {
+                fused.Inputs.Add(nodes[c].Inputs[1]);
+                fused.Inputs.Add(nodes[c].Inputs.Count > 2 ? nodes[c].Inputs[2] : "");
+                removed[c] = true;
+            }
+
+            fused.Outputs.Add(lastNode.Outputs[0]);
+            fused.Stages = [.. chain.Select(c => nodes[c])];
+            replacement[chain[^1]] = fused;
+        }
+
+        var result = new List<OnnxNode>(nodes.Count);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (replacement[i] is not null)
+            {
+                result.Add(replacement[i]!);
+            }
+            else if (!removed[i])
+            {
+                result.Add(nodes[i]);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// <c>MatMul(a, b) [→ Div(·, s) | Mul(·, s)] [→ Where(mask, f, ·)] → Softmax → MatMul(·, v)</c>, with constant scalars <c>s</c>
+    /// and <c>f</c> and every
+    /// intermediate read only by the next node, becomes one <c>MatMulSoftmax</c> (see <c>Operators.MatMulSoftmax</c>),
+    /// which computes the same values a block of query rows at a time. It takes the place of the second product.
+    /// </summary>
+    private static List<OnnxNode> FuseMatMulSoftmax(List<OnnxNode> nodes, HashSet<string> graphOutputs, Dictionary<string, Tensor> constants)
+    {
+        var readers = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            foreach (string input in nodes[i].Inputs.Where(v => v.Length > 0))
+            {
+                (readers.TryGetValue(input, out var l) ? l : readers[input] = []).Add(i);
+            }
+        }
+
+        int Sole(string v) => !graphOutputs.Contains(v) && readers.TryGetValue(v, out var l) && l.Count == 1 ? l[0] : -1;
+        static bool Default(OnnxNode n) => n.Domain is "" or "ai.onnx";
+        var removed = new bool[nodes.Count];
+        var replacement = new OnnxNode?[nodes.Count];
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            OnnxNode mm = nodes[i];
+            if (mm.OpType != "MatMul" || !Default(mm) || removed[i] || mm.Inputs.Count != 2 || mm.Outputs.Count != 1)
+            {
+                continue;
+            }
+
+            int at = Sole(mm.Outputs[0]);
+            if (at < 0)
+            {
+                continue;
+            }
+
+            string? scalar = null, scaleOp = "";
+            int scaleNode = -1;
+            if (nodes[at] is { OpType: "Div" or "Mul" } sc && Default(sc) && sc.Inputs.Count == 2
+                && (sc.Inputs[0] == mm.Outputs[0] || sc.OpType == "Mul" && sc.Inputs[1] == mm.Outputs[0]) && sc.Inputs[0] != sc.Inputs[1])
+            {
+                string other = sc.Inputs[0] == mm.Outputs[0] ? sc.Inputs[1] : sc.Inputs[0];
+                if (!constants.TryGetValue(other, out Tensor? c) || c.Type != ElementType.Float || c.Length != 1)
+                {
+                    continue;
+                }
+
+                scalar = other;
+                scaleOp = sc.OpType;
+                scaleNode = at;
+                at = Sole(sc.Outputs[0]);
+                if (at < 0)
+                {
+                    continue;
+                }
+            }
+
+            // Where(cond, fill, scores) with a constant scalar fill: the graph models' key mask.
+            string? cond = null, fill = null;
+            int whereNode = -1;
+            string scoresValue = scaleNode >= 0 ? nodes[scaleNode].Outputs[0] : mm.Outputs[0];
+            if (nodes[at] is { OpType: "Where" } wh && Default(wh) && wh.Inputs.Count == 3 && wh.Inputs[2] == scoresValue
+                && wh.Inputs[0] != scoresValue && wh.Inputs[1] != scoresValue
+                && constants.TryGetValue(wh.Inputs[1], out Tensor? f) && f.Type == ElementType.Float && f.Length == 1)
+            {
+                cond = wh.Inputs[0];
+                fill = wh.Inputs[1];
+                whereNode = at;
+                at = Sole(wh.Outputs[0]);
+                if (at < 0)
+                {
+                    continue;
+                }
+            }
+
+            if (nodes[at] is not { OpType: "Softmax" } softmax || !Default(softmax) || softmax.Outputs.Count != 1)
+            {
+                continue;
+            }
+
+            int second = Sole(softmax.Outputs[0]);
+            if (second < 0 || nodes[second] is not { OpType: "MatMul" } mm2 || !Default(mm2) || mm2.Inputs.Count != 2
+                || mm2.Inputs[0] != softmax.Outputs[0] || mm2.Inputs[1] == softmax.Outputs[0])
+            {
+                continue;
+            }
+
+            var fused = new OnnxNode { Name = mm2.Name + "/MatMulSoftmax", OpType = "MatMulSoftmax", Domain = Operators.FusedDomain };
+            fused.Inputs.AddRange([mm.Inputs[0], mm.Inputs[1], mm2.Inputs[1]]);
+            fused.Inputs.Add(scalar ?? "");
+            if (scalar is not null)
+            {
+                fused.Attributes[Operators.FusedScaleOp] = new OnnxAttribute { Name = Operators.FusedScaleOp, S = scaleOp };
+            }
+
+            if (cond is not null)
+            {
+                fused.Inputs.AddRange([cond, fill!]);
+            }
+
+            fused.Attributes["axis"] = new OnnxAttribute { Name = "axis", I = softmax.Int("axis", -1) };
+            fused.Outputs.Add(mm2.Outputs[0]);
+            removed[i] = true;
+            if (scaleNode >= 0)
+            {
+                removed[scaleNode] = true;
+            }
+
+            if (whereNode >= 0)
+            {
+                removed[whereNode] = true;
+            }
+
+            removed[at] = true;
+            removed[second] = true;
+            replacement[second] = fused;
+        }
+
+        var result = new List<OnnxNode>(nodes.Count);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (replacement[i] is not null)
+            {
+                result.Add(replacement[i]!);
+            }
+            else if (!removed[i])
+            {
+                result.Add(nodes[i]);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// A constant that multiplies each output channel of a convolution with weights <paramref name="weight"/> by one
+    /// value: as many elements as output channels, on the channel axis once broadcast against the output
+    /// (<c>[M, 1, 1]</c> for a 2-D convolution, <c>[M, 1]</c> for a 1-D one, leading ones allowed).
+    /// </summary>
+    private static bool IsChannelScale(Tensor s, Tensor? weight)
+    {
+        if (weight is null || s.Type != ElementType.Float || s.Length != weight.Shape[0] || s.Rank > weight.Rank)
+        {
+            return false;
+        }
+
+        // Right-aligned against the output [N, M, spatial...]: the spatial axes (weight rank - 2) must be 1.
+        int spatial = weight.Rank - 2;
+        for (int d = 0; d < s.Rank; d++)
+        {
+            int fromEnd = s.Rank - 1 - d;
+            if (fromEnd < spatial ? s.Shape[d] != 1 : fromEnd == spatial ? s.Shape[d] != weight.Shape[0] : s.Shape[d] != 1)
+            {
+                return false;
+            }
+        }
+
+        return s.Rank > spatial;
     }
 
     /// <summary>
@@ -605,6 +953,134 @@ public sealed class InferenceSession
         }
 
         return nodes;
+    }
+
+    /// <summary>
+    /// <c>MatMul(A, W) → Add(bias) [→ Relu]</c>, with a constant 1-D bias as long as the product's last axis and each
+    /// intermediate read by nothing else, becomes one <c>MatMulBias</c>: the product, then bias and activation applied
+    /// row by row while the row is in cache (see <c>Operators.MatMulBias</c>) — the same operations, each rounded once,
+    /// so the result is identical, minus two passes and two tensors per transformer projection.
+    /// </summary>
+    private static List<OnnxNode> FuseMatMulBias(List<OnnxNode> nodes, HashSet<string> graphOutputs, Dictionary<string, Tensor> constants)
+    {
+        var readers = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            foreach (string input in nodes[i].Inputs.Where(v => v.Length > 0))
+            {
+                (readers.TryGetValue(input, out var l) ? l : readers[input] = []).Add(i);
+            }
+        }
+
+        int Sole(string v) => !graphOutputs.Contains(v) && readers.TryGetValue(v, out var l) && l.Count == 1 ? l[0] : -1;
+        static bool Default(OnnxNode n) => n.Domain is "" or "ai.onnx";
+        var removed = new bool[nodes.Count];
+        var replacement = new OnnxNode?[nodes.Count];
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            OnnxNode mm = nodes[i];
+            if (mm.OpType != "MatMul" || !Default(mm) || removed[i] || !constants.TryGetValue(mm.Inputs[1], out Tensor? w) || w.Rank != 2)
+            {
+                continue;
+            }
+
+            int a = Sole(mm.Outputs[0]);
+            if (a < 0 || nodes[a] is not { OpType: "Add" } add || !Default(add) || add.Inputs.Count != 2)
+            {
+                continue;
+            }
+
+            string bias = add.Inputs[0] == mm.Outputs[0] ? add.Inputs[1] : add.Inputs[0];
+            if (bias == mm.Outputs[0] || !constants.TryGetValue(bias, out Tensor? b) || b.Rank != 1 || b.Shape[0] != w.Shape[1] || b.Type != ElementType.Float)
+            {
+                continue;
+            }
+
+            var fused = new OnnxNode { Name = mm.Name + "/MatMulBias", OpType = "MatMulBias", Domain = Operators.FusedDomain };
+            fused.Inputs.AddRange([mm.Inputs[0], mm.Inputs[1], bias]);
+            string output = add.Outputs[0];
+            int at = a;
+            int r = Sole(output);
+            if (r >= 0 && nodes[r] is { OpType: "Relu" } relu && Default(relu))
+            {
+                fused.Attributes[Operators.FusedActivation] = new OnnxAttribute { Name = Operators.FusedActivation, S = "Relu" };
+                output = relu.Outputs[0];
+                removed[at] = true;
+                at = r;
+            }
+
+            fused.Outputs.Add(output);
+            removed[i] = true;
+            removed[a] = true;
+            removed[at] = true;
+            replacement[at] = fused;
+        }
+
+        var result = new List<OnnxNode>(nodes.Count);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (replacement[i] is not null)
+            {
+                result.Add(replacement[i]!);
+            }
+            else if (!removed[i])
+            {
+                result.Add(nodes[i]);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// <c>GatherElements(data, Expand(index, shape))</c> where the expanded index is read by nothing else becomes
+    /// <c>GatherExpanded</c> (see <c>Operators.GatherExpanded</c>): when the index is broadcast along every axis after
+    /// the gathered one — a row gather, as the graph models' neighbour lookups are — it copies whole rows instead of
+    /// materializing an int64 index per element. Pure data movement, so the result is identical.
+    /// </summary>
+    private static List<OnnxNode> FuseGatherExpanded(List<OnnxNode> nodes, HashSet<string> graphOutputs)
+    {
+        var readers = new Dictionary<string, int>(StringComparer.Ordinal);
+        var producer = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            foreach (string input in nodes[i].Inputs.Where(v => v.Length > 0))
+            {
+                readers[input] = readers.GetValueOrDefault(input) + 1;
+            }
+
+            foreach (string o in nodes[i].Outputs)
+            {
+                producer[o] = i;
+            }
+        }
+
+        var gone = new HashSet<int>();
+        var result = new List<OnnxNode>(nodes.Count);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            OnnxNode g = nodes[i];
+            if (g.OpType == "GatherElements" && g.Domain is "" or "ai.onnx" && g.Inputs.Count == 2
+                && producer.TryGetValue(g.Inputs[1], out int e) && nodes[e] is { OpType: "Expand", Domain: "" or "ai.onnx" } expand
+                && readers.GetValueOrDefault(g.Inputs[1]) == 1 && !graphOutputs.Contains(g.Inputs[1]))
+            {
+                var fused = new OnnxNode { Name = g.Name + "/GatherExpanded", OpType = "GatherExpanded", Domain = Operators.FusedDomain };
+                fused.Inputs.AddRange([g.Inputs[0], expand.Inputs[0], expand.Inputs[1]]);
+                fused.Outputs.Add(g.Outputs[0]);
+                foreach (var (k, a) in g.Attributes)
+                {
+                    fused.Attributes[k] = a;
+                }
+
+                gone.Add(e);
+                result.Add(fused);
+                continue;
+            }
+
+            result.Add(g);
+        }
+
+        return gone.Count == 0 ? result : result.Where(n => !gone.Contains(nodes.IndexOf(n))).ToList();
     }
 
     /// <summary>Runs the graph with inputs given in <see cref="InputNames"/> order.</summary>

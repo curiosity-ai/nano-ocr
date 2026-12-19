@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs SLANet_plus (split_loop.py's encoder / step / post graphs) on Myna OCR's own C# ONNX interpreter, driving the
+       decoder loop here.  NanoOcrProject: path to NanoOcr.csproj (src/NanoOcr of this repository). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>preview</LangVersion>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TieredCompilation>false</TieredCompilation>
+  </PropertyGroup>
+  <Target Name="RequireNanoOcr" BeforeTargets="ResolveProjectReferences" Condition="'$(NanoOcrProject)' == ''">
+    <Error Text="Pass -p:NanoOcrProject=/path/to/nano-ocr/src/NanoOcr/NanoOcr.csproj" />
+  </Target>
+  <ItemGroup Condition="'$(NanoOcrProject)' != ''">
+    <ProjectReference Include="$(NanoOcrProject)" />
+  </ItemGroup>
+</Project>

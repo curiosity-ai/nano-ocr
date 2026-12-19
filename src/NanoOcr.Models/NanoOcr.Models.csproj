@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    NanoOCR.Models: the released Myna OCR model folder (Hugging Face greasebird/myna-ocr, revision cb972d4a, Apache-2.0),
+    committed under Models/ (SHA-256 of every file in SHA256SUMS), embedded as resources named "NanoOcr.Models/<file>",
+    which NanoOcr's ModelLocator extracts once to a cache folder when no ModelDir is given.
+  -->
+  <PropertyGroup>
+    <!-- X-Ray.Content and other consumers are on .NET 10: ship both (Directory.Build.props sets net11.0 for the rest). -->
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <AssemblyName>NanoOcr.Models</AssemblyName>
+    <RootNamespace>NanoOcr.Models</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackageId>NanoOCR.Models</PackageId>
+    <Title>NanoOCR.Models</Title>
+    <Description>The Myna OCR model folder (greasebird/myna-ocr: detector, recognizers, layout, tables, math, lexicons; Apache-2.0) embedded for NanoOCR, so no model download or folder is needed; plus PaddleOCR's SLANet_plus table-structure model (PaddlePaddle/SLANet_plus, Apache-2.0) converted to ONNX, for NanoOcrOptions.SlaNet.</Description>
+    <PackageTags>$(PackageTags);models</PackageTags>
+    <IncludeSymbols>false</IncludeSymbols>
+    <!-- resources only: no code, so no documentation file either -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- referencing the models package brings the library -->
+    <ProjectReference Include="../NanoOcr/NanoOcr.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <NanoModelFile Include="Models/*" Exclude="Models/.*" />
+    <EmbeddedResource Include="@(NanoModelFile)" LogicalName="NanoOcr.Models/%(Filename)%(Extension)" WithCulture="false" />
+    <!-- the model folder's licence, notice and data statement travel with the weights -->
+    <None Include="Models/LICENSE;Models/NOTICE;Models/DATA.md" Pack="true" PackagePath="models/" Visible="false" />
+    <None Include="buildTransitive/NanoOCR.Models.targets" Pack="true" PackagePath="buildTransitive/" />
+    <!-- PaddleOCR's SLANet_plus (Apache-2.0), converted to ONNX (SlaNet/README.md): the table-structure model behind
+         NanoOcrOptions.SlaNet. Not in the released folder, so it lives beside it. -->
+    <EmbeddedResource Include="SlaNet/slanet_plus.onnx" LogicalName="NanoOcr.Models/slanet_plus.onnx" WithCulture="false" />
+    <None Include="SlaNet/LICENSE" Pack="true" PackagePath="models/slanet/" Visible="false" />
+    <None Include="SlaNet/README.md" Pack="true" PackagePath="models/slanet/" Visible="false" />
+  </ItemGroup>
+</Project>
