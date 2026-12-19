@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics;
 using MynaOcr.Imaging;
 
 namespace MynaOcr;
@@ -34,10 +35,26 @@ public static class Rules
     public static GrayImage Binary(GrayImage g)
     {
         GrayImage bg = Cv.Blur(g, 31, 31);
-        var (t, _) = Cv.Threshold(g, 0, 255, ThresholdType.Binary, otsu: true);
-        GrayImage m = Cv.CompareLess(Cv.Add(g, 20), bg);
-        GrayImage m2 = Cv.CompareLess(g, Math.Min(t, 160));
-        for (int i = 0; i < g.Width * g.Height; i++) m.Pixels[i] = (byte)((m.Pixels[i] | m2.Pixels[i]) >> 7);
+        double t = Cv.OtsuThreshold(g.Pixels.AsSpan(0, g.Width * g.Height));
+        // (sat(g + 20) < bg) | (g < min(t, 160)), fused: g < x for a whole g is g < ceil(x)
+        int tc = (int)Math.Clamp(Math.Ceiling(Math.Min(t, 160)), 0, 255);
+        var m = new GrayImage(g.Width, g.Height);
+        int n = g.Width * g.Height, i = 0;
+        ReadOnlySpan<byte> gs = g.Pixels.AsSpan(0, n), bs = bg.Pixels.AsSpan(0, n);
+        Span<byte> ms = m.Pixels.AsSpan(0, n);
+        var v235 = Vector512.Create((byte)235);
+        var v20 = Vector512.Create((byte)20);
+        var vt = Vector512.Create((byte)tc);
+        var one = Vector512.Create((byte)1);
+        for (; i + Vector512<byte>.Count <= n; i += Vector512<byte>.Count)
+        {
+            Vector512<byte> gv = Vector512.Create(gs.Slice(i, Vector512<byte>.Count));
+            Vector512<byte> bv = Vector512.Create(bs.Slice(i, Vector512<byte>.Count));
+            Vector512<byte> c = Vector512.LessThan(Vector512.Min(gv, v235) + v20, bv) | Vector512.LessThan(gv, vt);
+            (c & one).CopyTo(ms.Slice(i));
+        }
+
+        for (; i < n; i++) ms[i] = (byte)(Math.Min(gs[i] + 20, 255) < bs[i] || gs[i] < tc ? 1 : 0);
         return m;
     }
 

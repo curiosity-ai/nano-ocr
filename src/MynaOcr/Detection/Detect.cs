@@ -83,8 +83,7 @@ public static class Detect
 
         int n = gray.Width * gray.Height;
         Span<long> h = stackalloc long[256];
-        h.Clear();
-        foreach (byte v in gray.Pixels.AsSpan(0, n)) h[v]++;
+        Crop.Histogram(gray.Pixels.AsSpan(0, n), h);
         long cum = 0;
         int lo = -1, hi = -1;
         long tlo = ((n - 1) / 2) + 1, thi = (n / 2) + 1;

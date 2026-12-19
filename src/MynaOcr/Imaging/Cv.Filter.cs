@@ -43,13 +43,8 @@ public static partial class Cv
     /// <summary>OpenCV's <c>getThreshVal_Otsu&lt;uchar&gt;</c> (the between-class variance in double, first maximum).</summary>
     public static double OtsuThreshold(ReadOnlySpan<byte> pixels)
     {
-        Span<int> h = stackalloc int[256];
-        h.Clear();
-        foreach (byte v in pixels)
-        {
-            h[v]++;
-        }
-
+        Span<long> h = stackalloc long[256];
+        Crop.Histogram(pixels, h);
         const double FltEpsilon = 1.1920928955078125e-07;
         double mu = 0, scale = 1.0 / pixels.Length;
         for (int i = 0; i < 256; i++)

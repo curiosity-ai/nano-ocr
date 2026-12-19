@@ -88,20 +88,7 @@ public static class Crop
     public static GrayImage Straighten(GrayImage gray, ReadOnlySpan<float> centre, double h)
     {
         var (xs, yc, half) = StripGrid(centre, h);
-        int n = xs.Length, rows = (2 * half) + 1;
-        var mapx = new float[rows * n];
-        var mapy = new float[rows * n];
-        for (int r = 0; r < rows; r++)
-        {
-            float dy = -half + r;
-            for (int i = 0; i < n; i++)
-            {
-                mapx[(r * n) + i] = xs[i];
-                mapy[(r * n) + i] = yc[i] + dy;
-            }
-        }
-
-        return Cv.Remap(gray, mapx, mapy, n, rows, 255);
+        return Cv.RemapWholeColumns(gray, xs, yc, half, 255);   // cv2.remap over the strip's grid (xs are whole)
     }
 
     /// <summary>The strip's columns (float32), the centre's y at each (float32) and <c>half</c>.</summary>
@@ -187,10 +174,22 @@ public static class Crop
         return ((double)dark / n, (double)light / n, med);
     }
 
-    private static void Histogram(ReadOnlySpan<byte> px, Span<long> h)
+    internal static void Histogram(ReadOnlySpan<byte> px, Span<long> h)
     {
-        h.Clear();
-        foreach (byte v in px) h[v]++;
+        // four interleaved tables: neighbouring equal pixels do not wait on one counter
+        Span<int> t = stackalloc int[1024];
+        t.Clear();
+        int i = 0;
+        for (; i + 4 <= px.Length; i += 4)
+        {
+            t[px[i]]++;
+            t[256 + px[i + 1]]++;
+            t[512 + px[i + 2]]++;
+            t[768 + px[i + 3]]++;
+        }
+
+        for (; i < px.Length; i++) t[px[i]]++;
+        for (int k = 0; k < 256; k++) h[k] = (long)t[k] + t[256 + k] + t[512 + k] + t[768 + k];
     }
 
     /// <summary><c>_light_on_mid(strip)</c>: light type on a ground too light for the DARK_MEDIAN rule.</summary>
