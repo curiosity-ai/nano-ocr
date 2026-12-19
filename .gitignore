@@ -11,3 +11,5 @@ __pycache__/
 /models/
 # PicoOCR: reference dumps are generated on demand (pico/tools/reference); they are hundreds of MB.
 pico/tests/data/reference/
+# A three-page extract of a third-party arXiv paper the parity tests read when present; not ours to redistribute.
+/tests/data/arxiv_math.pdf
