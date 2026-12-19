@@ -100,6 +100,19 @@ skip without them). The acceptance test is `PipelineParityTests`: all 15 documen
 
 The CLI's `.json`, `.html` and `.searchable.pdf` are byte-identical to Python's CLI, and the overlays pixel-identical.
 
+Beyond the committed corpus, `ExtraCorpusTests` runs the same comparison over any traced folder (documents that cannot be
+committed; see its doc comment), and `ExtraCorpusIsolate` names the model whose interpreter noise moves a page. On 91
+scanned and born-digital page images (an OmniDocBench sample of 51 and a held-out 40, 51 of them JPEGs), with
+`SidewaysFallback` off: **replay** gives every page's HTML and JSON byte-identical to Python's and every feed equal,
+except WordGraph's neighbour slots on 42 pages, where Python's NumPy fallback breaks distance ties with `np.argpartition`
+and this port, like Python's own `native/wgnb.c`, takes the lower index (traced with the native library loaded, those
+pages replay with every feed equal, and Python's output is the same either way). **The CLI's HTML** is byte-identical
+on 90 of 91 pages (89 with the sideways fallback on, which rereads one page by design); the one left is a CTC frame of `rec_topk_C.onnx` where blank and a character are 4e-5 apart in
+log-probability (Python reads the character twice). The page JSON of 17 other pages differs only by interpreter noise: a
+coordinate on a rounding boundary (`det.onnx`, `formdet.onnx`), a detector logit 3e-6 from the 0.3 hysteresis threshold
+(one line box a detector cell wider, two pages), and line confidences moved by 0.0005-0.002 where that noise changed a
+crop.
+
 What is not Python's is tested against its own reference:
 
 - `MathSwitchTests`: `Math = false` against Python run with the formula models removed from the model folder

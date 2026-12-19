@@ -44,6 +44,15 @@ internal sealed class ReplayModels : ModelProvider
     /// <summary>Every feed that differed from the recording, as "model#run input: detail".</summary>
     public List<string> Mismatches { get; } = [];
 
+    /// <summary>
+    /// Models (file names, e.g. "refine.onnx") that are run with the interpreter on the feeds the C# stage builds instead
+    /// of served from the recording (their recorded runs are still consumed and their feeds still checked): replaying
+    /// every model but one isolates what that model's interpreter noise does to the output.
+    /// </summary>
+    public HashSet<string> Interpret { get; } = [];
+
+    private readonly Dictionary<string, InferenceSession> _sessions = [];
+
     /// <summary>Largest absolute float-feed difference seen, per model.</summary>
     public Dictionary<string, float> MaxFeedError { get; } = [];
 
@@ -95,6 +104,19 @@ internal sealed class ReplayModels : ModelProvider
                 if (!rec.ContainsKey("in." + k)) owner.Mismatches.Add($"{tag} {k}: fed but not in the recording");
 
             IEnumerable<string> names = outputs ?? rec.Keys.Where(k => k.StartsWith("out.")).Select(k => k[4..]);
+            if (owner.Interpret.Contains(model))
+            {
+                InferenceSession s;
+                lock (owner._sessions)
+                {
+                    if (!owner._sessions.TryGetValue(model, out s!))
+                        owner._sessions[model] = s = new InferenceSession(Path.Combine(owner._modelDir, model));
+                }
+
+                Tensor[] all = s.Run(feeds);
+                return [.. names.Select(n => all[s.OutputNames.ToList().IndexOf(n)])];
+            }
+
             return [.. names.Select(n => rec.TryGetValue("out." + n, out Tensor? t) ? t
                 : throw new InvalidOperationException($"{tag}: output {n} was not recorded"))];
         }
