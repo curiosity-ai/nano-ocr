@@ -5,8 +5,9 @@ namespace MynaOcr;
 
 /// <summary>
 /// Settings of a <see cref="MynaOCR"/> (and of a <see cref="Converter"/> built from them). Configuration is code: the
-/// library reads no environment variables. Every default reproduces the Python pipeline (<c>myna_ocr</c> 1.0.0) with
-/// the released model folder; the switches that are not Python's are off by default unless stated.
+/// library reads no environment variables. The reading follows the Python pipeline (<c>myna_ocr</c> 1.0.0) with the
+/// released model folder except where <see cref="Tuning"/> departs from it for speed (<see cref="Reference"/> turns that
+/// off); the switches that are not Python's are off by default unless stated.
 /// </summary>
 public sealed class MynaOcrOptions
 {

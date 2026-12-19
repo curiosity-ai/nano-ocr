@@ -30,15 +30,25 @@ foreach (OcrPage p in ocr.Convert("paper.pdf"))
 }
 ```
 
+Many files at once: `ConvertMany` reads several pages concurrently (one thread each when there are at least as many pages
+as threads, converters sharing one set of model sessions; PDF pages are loaded one after another, pdfium not being
+thread-safe, and read concurrently). Every page reads exactly as `Convert` reads it; results come in input order.
+
+```csharp
+foreach (var (path, pages, error) in ocr.ConvertMany(files))
+    if (pages is not null) File.WriteAllText(Path.ChangeExtension(path, ".md"), MynaOCR.MarkdownText(pages));
+```
+
 `OcrPage.Page` holds the segments and the blocks (label, box, reading order, table HTML). `MynaOCR.Converter` is the port
-of `pipeline.Converter` (`Convert`, `PageFromPdf`, `PageFromImage`, `OcrSegments`, `Orient`, the model components). Every
-Python option is fixed at its default; the library reads no environment variables. `MynaOcrOptions` (configuration in
-code) holds what is not Python's:
+of `pipeline.Converter` (`Convert`, `PageFromPdf`, `PageFromImage`, `OcrSegments`, `Orient`, the model components). The
+library reads no environment variables. `MynaOcrOptions` (configuration in code) holds what is not Python's:
 
 | Option | Default | |
 | --- | --- | --- |
 | `ModelDir` / `ModelCacheDir` | null | the model folder; null: the embedded models, extracted once to `%LOCALAPPDATA%/MynaOCR/models/<hash>` (or `ModelCacheDir`); neither: an error that says how to get them |
-| `Threads` | all cores | kernel threads per page |
+| `Threads` | all cores | kernel threads per page (`ConvertMany`: pages at once) |
+| `Reference` | false | read exactly as the Python pipeline reads (`ReadingTuning.Python`); `new Converter(models, threads)` sets it |
+| `Tuning` | `ReadingTuning.Default` | where the reading departs from Python's to read faster (below); ignored with `Reference` |
 | `Math` | true | false: no formula reading (MathV1 on scans, GlyphTree on the text layer); the page is read exactly as Python reads it with `formdet` / `mathenc` / `mathdec` / `glyphtree_mt` absent |
 | `Markdown` | PaddleOCR style | `Pretty`, `DocTitle` (on), `TitleLevels`, `MergeTables` (off): PaddleOCR's `MarkdownConverter`, `AssignTitleLevels`, `MergeTablesAcrossPages` |
 | `KeepFurniture` | false | keep headers, footers and page numbers in the markdown |
@@ -72,19 +82,80 @@ laid out in that frame, its blocks mapped back and placed where the region sits,
 It changes none of the 20 corpus pages (replay proves it does not even probe one); on the 51-page OmniDocBench sample it
 changes one page, the sideways table, which it reads (TEDS of the sample 0.557 → 0.577, English recall 0.944 → 0.982).
 
+## Speed
+
+Two kinds of change made the library faster than the straight port. Those that leave every output byte-identical apply
+in every mode: `ConvertMany` reads pages concurrently (converters sharing their model sessions), and within a page the
+recognizer, router and refine batches run as concurrent jobs and the line crops in parallel; connected components by
+runs, straightened strips without remap maps, a fused rules binarisation and a run-based rules opening (each pinned to
+the operation it replaces by a test). The others depart from Python's reading and are `ReadingTuning` settings, off in
+`Reference` mode:
+
+| Setting | Python | Default | What it does |
+| --- | --- | --- | --- |
+| `HandwritingPageShare` | 0 (always) | 0.5 | the handwriting reader re-reads a page's L lines only when half of them read below `HandwritingPageConfidence` (0.9) |
+| `LazyExpertRouter` | off | on | `router6.onnx` runs only when a line is read as W (outputs unchanged) |
+| `HandwritingConfidence`, `HandwritingLexiconSkip`, `RecognizerBatch`, `RecognizerBatchWidth`, `MathCues` | Python's | Python's | measured and not adopted (below) |
+
+The handwriting gate is what moves the reading. On print the reader re-read some 40 lines a page and replaced most of them
+with the same text at a higher confidence; print pages have at most a third of their L lines below 0.9, handwritten ones
+(the 20 test and validation pages of `ai-forever/school_notebooks_EN`) 87% or more.
+
+Measured on a 4-vCPU VM shared with other work (so round to round spreads of 10-25%), the CLI over each page set with
+`--html`, two interleaved rounds, wall time per page including start-up; NanoOCR's CLI with `--format md --cores N`:
+
+| ms / page | OmniDocBench (51), 1 thread | 4 threads | bench pages (23), 1 thread | 4 threads |
+| --- | --- | --- | --- | --- |
+| before this work | 1806-1849 | 1270-1367 | 1373-1497 | 964-990 |
+| `Reference` (Python's reading) | 1703-1740 | 480-666 | 1355-1410 | 419-431 |
+| default | 1481-1556 | 432-527 | 1130-1207 | 355-372 |
+| default, `Math = false` | 1283-1399 | 400-461 | 540-589 | 198-202 |
+| NanoOCR | 548-564 | 177-229 | 286-314 | 91-95 |
+
+At four threads most of the gain is `ConvertMany` (a page per thread). For one page on four threads (`--sequential`,
+`bench`), the concurrency inside a page took 16 OmniDocBench pages without math, warm, from 774 to 394 ms a page (1 thread:
+722); `ConvertMany` also starts the larger files of each window first, so that a newspaper page does not run alone at
+the end (OmniDocBench, 4 threads: 503-531 -> 454-485 ms a page). What is left is mostly model arithmetic: on one thread the recognizers
+(L, C and the W experts), the formula encoder and decoder on math pages, the detector, the word graph and refine.
+Rejected after measuring: larger recognizer batches (32 lines / 6000 px: 17.4 -> 19.9 s on 16 pages, slower), a
+formula-cue minimum before the formula detector (4 or 10 cues: OmniDocBench formula score 0.550 -> 0.572 for little
+time), skipping the handwriting reader per line by lexicon (`HandwritingLexiconSkip` 0.9: 3%), a larger gen-0 budget
+(no change).
+
+Accuracy (`score.py` word F1; OmniDocBench sample and held-out scorers; handwriting: bag-of-words F1 against the notebook
+annotations), Python's reading against the default and NanoOCR:
+
+| | Reference | Default | NanoOCR |
+| --- | --- | --- | --- |
+| bench word F1: arxiv / prose / synth / all | 0.8906 / 0.9996 / 0.9419 / 0.9466 | 0.8918 / 1.0000 / 0.9419 / 0.9472 | 0.8675 / 0.9998 / 0.6554 / 0.8639 |
+| OmniDocBench 51: allF1 all / en / zh | 0.9061 / 0.9672 / 0.8576 | 0.9058 / 0.9668 / 0.8576 | 0.8798 / 0.9461 / 0.8257 |
+| OmniDocBench 51: body F1, TEDS, formula (lower is better) | 0.8683, 0.5446, 0.5500 | 0.8682, 0.5455, 0.5500 | 0.7146, 0.3923, 0.5378 |
+| held-out 40: allF1 all / en / zh | 0.9016 / 0.9392 / 0.9124 | 0.9005 / 0.9382 / 0.9124 | 0.9001 / 0.9234 / 0.9124 |
+| held-out 40: body F1, TEDS, formula | 0.8750, 0.4725, 0.4809 | 0.8744, 0.4723, 0.4809 | 0.8406, 0.4267, 0.5446 |
+| handwritten notebooks (20) | 0.4467 | 0.4467 | 0.2760 |
+
+The held-out Chinese allF1 is 0.912424 for Myna in either mode against 0.912432 for NanoOCR. `Reference` is
+byte-identical to the build before this work on all 114 pages of the three sets (and so to Python wherever that build
+was; *Validation*).
+
 ## Command line
 
 ```
 myna-ocr download [--models DIR]                      # the released model folder from Hugging Face
 myna-ocr INPUT [INPUT ...] [--models DIR] [--out DIR] [--json] [--html] [--md] [--overlay] [--pdf] [--format md|html|json]
          [--pages N] [--threads 4] [--dpi 300] [--no-math] [--keep-furniture] [--plain] [--merge-tables] [--title-levels]
-         [--no-doc-title] [--classify] [--no-sideways]
+         [--no-doc-title] [--classify] [--no-sideways] [--reference] [--tune NAME=VALUE] [--sequential]
 myna-ocr classify FILES [--models DIR] [--no-model]   # each page's category and the page-type probabilities
-myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways]
+myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways] [--reference]
+         [--tune NAME=VALUE] [--many]
 ```
 
 The same outputs as `python -m myna_ocr.cli` (`<name>.json`, `<name>.html`, `<name>.p<k>.png` overlays and
-`<name>.searchable.pdf`) plus `<name>.md`; without any of the output switches all five are written.
+`<name>.searchable.pdf`) plus `<name>.md`; without any of the output switches all five are written. Several inputs are
+read through `ConvertMany` (`--threads` pages at once); `--sequential` reads one page at a time with every thread on it
+(the same outputs). `--reference` is Python's reading (with `--no-sideways`, Python's output on every page); `--tune`
+changes one `ReadingTuning` setting (`batch`, `batch-width`, `hw-conf`, `hw-lexskip`, `hw-page`, `hw-page-conf`,
+`math-cues`, `lazy-r6`). `bench --many` times `ConvertMany` over the files.
 
 ## Validation
 

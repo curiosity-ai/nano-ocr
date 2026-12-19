@@ -111,7 +111,22 @@ public sealed partial class Converter
         // image files: decoded and read on the workers; PDFs: loaded on one thread, a document at a time, in input order
         var files = new Task<List<(int, Page)>>[paths.Count];
         var pdfs = new List<(int File, TaskCompletionSource<List<(int, Page)>> Done)>();
-        for (int f = 0; f < paths.Count; f++)
+        // the larger files of each window of inputs first, so that a big page does not run alone at the end
+        int window = 8 * workers;
+        static long SizeOf(string p)
+        {
+            try
+            {
+                return new FileInfo(p).Length;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return 0;
+            }
+        }
+
+        int[] issue = [.. Enumerable.Range(0, paths.Count).OrderBy(f => f / window).ThenByDescending(f => SizeOf(paths[f])).ThenBy(f => f)];
+        foreach (int f in issue)
         {
             string path = paths[f];
             if (SafeIsPdf(path))
@@ -159,6 +174,7 @@ public sealed partial class Converter
         }
 
         Thread? loader = null;
+        pdfs.Sort((a, b) => a.File.CompareTo(b.File));   // documents in input order
         if (pdfs.Count > 0)
         {
             loader = new Thread(() =>
