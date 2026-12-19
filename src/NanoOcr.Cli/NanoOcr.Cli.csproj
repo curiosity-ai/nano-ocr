@@ -3,15 +3,29 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>nano-ocr</AssemblyName>
     <RootNamespace>NanoOcr.Cli</RootNamespace>
-    <!-- A development and benchmarking tool for this repository; not published (only the library and its models are). -->
-    <IsPackable>false</IsPackable>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>nano-ocr</ToolCommandName>
+    <PackageId>NanoOCR.Cli</PackageId>
+    <Title>NanoOCR.Cli</Title>
+    <Description>The nano-ocr command: PDFs and images to reading-order HTML, JSON with boxes, PaddleOCR-style markdown, overlays and searchable PDFs, with the Myna OCR models built in. A pure C# port of Myna OCR.</Description>
+    <!-- RID-specific .NET tool: `dotnet pack` writes one NanoOCR.Cli.<rid> package per runtime, each with only that
+         platform's PDFium and SkiaSharp, and a small NanoOCR.Cli pointer package from which `dotnet tool install` picks
+         the right one. Framework-dependent, so the JIT compiles the kernels for the machine they run on. -->
+    <RuntimeIdentifiers>win-x64;win-arm64;linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <SelfContained>false</SelfContained>
     <!-- a short-lived process: compile optimised up front instead of tiering -->
     <TieredCompilation>false</TieredCompilation>
     <ServerGarbageCollection>false</ServerGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../NanoOcr/NanoOcr.csproj" />
-    <!-- the models, so the tool needs no download (when built without a model folder it needs a model folder) -->
+    <!-- the models, so the tool needs no download or model folder -->
     <ProjectReference Include="../NanoOcr.Models/NanoOcr.Models.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- the tool carries the weights, so it carries their licence, notice and data statement too (as NanoOCR.Models does) -->
+    <None Include="../NanoOcr.Models/Models/LICENSE;../NanoOcr.Models/Models/NOTICE;../NanoOcr.Models/Models/DATA.md" Pack="true" PackagePath="models/" Visible="false" />
+    <None Include="../NanoOcr.Models/SlaNet/LICENSE;../NanoOcr.Models/SlaNet/README.md" Pack="true" PackagePath="models/slanet/" Visible="false" />
   </ItemGroup>
 </Project>
