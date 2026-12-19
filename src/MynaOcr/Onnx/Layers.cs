@@ -111,9 +111,17 @@ internal static partial class Operators
         }
 
         var epilogue = new Epilogue(fuseResidual ? residual!.FloatArray : null, activation, fuseMask ? mask!.FloatArray : null, m, oh * ow);
-        if (group == c && cg == 1 && m % c == 0 && (m == c || kh * kw <= 25))
+        if (c == 1 && m > 1 && UsesDirectConv(p))
+        {
+            DirectConv(input.FloatArray, weight.FloatArray, b, output.FloatArray, n, p, epilogue);
+        }
+        else if (group == c && cg == 1 && m % c == 0 && (m == c || kh * kw <= 25))
         {
             Depthwise(input.FloatArray, weight.FloatArray, b, output.FloatArray, n, p, epilogue);
+        }
+        else if (!fuseGate && UsesDirectConv(p))
+        {
+            DirectConv(input.FloatArray, weight.FloatArray, b, output.FloatArray, n, p, epilogue);
         }
         else
         {
@@ -561,7 +569,7 @@ internal static partial class Operators
                 float[] pad = System.Buffers.ArrayPool<float>.Shared.Rent(scratch);
                 for (int ip = s; ip < e; ip++)
                 {
-                    PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, pad);
+                    PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, pad, 0, hp);
                     for (int j = 0; j < mult; j++)
                     {
                         Plane(pad, ip, j, 0, p.Oh);
@@ -581,7 +589,7 @@ internal static partial class Operators
         int bands = (p.Oh + Band - 1) / Band;
         for (int ip = 0; ip < inPlanes; ip++)
         {
-            PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, shared);
+            PadPhases(input.AsSpan(ip * p.H * p.W, p.H * p.W), p, hp, wq, shared, 0, hp);
             Parallelism.For(bands, work / inPlanes, (s, e) =>
             {
                 for (int band = s; band < e; band++)
@@ -597,8 +605,8 @@ internal static partial class Operators
         System.Buffers.ArrayPool<float>.Shared.Return(shared);
     }
 
-    /// <summary>Copies a plane into the zero-padded, phase-split layout <see cref="Depthwise"/> reads.</summary>
-    private static void PadPhases(ReadOnlySpan<float> src, ConvParams p, int hp, int wq, float[] pad)
+    /// <summary>Copies rows <c>[y0, y1)</c> of a plane's zero-padded, phase-split layout (the one <see cref="Depthwise"/> reads) into <paramref name="pad"/>.</summary>
+    private static void PadPhases(ReadOnlySpan<float> src, ConvParams p, int hp, int wq, Span<float> pad, int y0, int y1)
     {
         for (int q = 0; q < p.Sw; q++)
         {
@@ -606,9 +614,9 @@ internal static partial class Operators
             int off = q - p.Pl;
             int jlo = off >= 0 ? 0 : (-off + p.Sw - 1) / p.Sw;
             int jhi = Math.Min(wq, ((p.W - 1 - off) / p.Sw) + 1);
-            for (int y = 0; y < hp; y++)
+            for (int y = y0; y < y1; y++)
             {
-                Span<float> dst = pad.AsSpan((q * hp * wq) + (y * wq), wq);
+                Span<float> dst = pad.Slice((q * hp * wq) + (y * wq), wq);
                 int iy = y - p.Pt;
                 if ((uint)iy >= (uint)p.H || jhi <= jlo)
                 {
