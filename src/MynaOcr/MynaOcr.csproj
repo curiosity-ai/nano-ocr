@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- X-Ray.Content and other consumers are on .NET 10: ship both (Directory.Build.props sets net11.0 for the rest). -->
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <RootNamespace>MynaOcr</RootNamespace>
+    <AssemblyName>MynaOcr</AssemblyName>
+    <IsPackable>true</IsPackable>
+    <PackageId>MynaOCR</PackageId>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CA1416</NoWarn>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="MynaOcr.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Core/Resources/pyunicode.bin" LogicalName="MynaOcr.pyunicode.bin" />
+    <EmbeddedResource Include="Core/Resources/pynorm.bin" LogicalName="MynaOcr.pynorm.bin" />
+    <!-- NanoOCR's page-type model (Apache-2.0; Routing/Assets/README.md) -->
+    <EmbeddedResource Include="Routing/Assets/pagetype.onnx" LogicalName="MynaOcr.pagetype.onnx" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Numerics.Tensors" Version="10.0.0" />
+    <PackageReference Include="SkiaSharp" Version="3.119.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.0" />
+    <PackageReference Include="bblanchon.PDFium.Linux" Version="126.0.6462" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="126.0.6462" />
+    <PackageReference Include="bblanchon.PDFium.macOS" Version="126.0.6462" />
+  </ItemGroup>
+</Project>

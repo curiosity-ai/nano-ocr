@@ -1,0 +1,36 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TieredPGO>true</TieredPGO>
+    <NoWarn>$(NoWarn);SYSLIB1045</NoWarn>
+  </PropertyGroup>
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Company>Curiosity GmbH</Company>
+    <Authors>Curiosity GmbH and the Myna OCR authors</Authors>
+    <Product>MynaOCR</Product>
+    <Description>MynaOCR: a pure C# port of the Myna OCR pipeline (PDF text layer plus OCR, layout, tables, math, 26 scripts). No ONNX Runtime, no OpenCV.</Description>
+    <Copyright>Copyright (c) 2026 Curiosity GmbH; Copyright (c) the Myna OCR authors</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageTags>ocr;myna;document-parsing;layout;tables;math;markdown;pdf</PackageTags>
+    <PackageProjectUrl>https://github.com/theolivenbaum/myna-ocr/tree/main/dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/theolivenbaum/myna-ocr</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>logo.png</PackageIcon>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+  </PropertyGroup>
+
+  <!-- Every package carries the dotnet README (its links are absolute for nuget.org), the family icon, and the licence
+       and notice of the code it was ported from. -->
+  <ItemGroup Condition="'$(IsPackable)' == 'true'">
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)assets/logo.png" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)../LICENSE;$(MSBuildThisFileDirectory)../NOTICE" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+</Project>
