@@ -450,6 +450,8 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
             "hw-lexskip" => t with { HandwritingLexiconSkip = v },
             "hw-page" => t with { HandwritingPageShare = v },
             "hw-page-conf" => t with { HandwritingPageConfidence = v },
+            "math-cues" => t with { MathCues = (int)v },
+            "lazy-r6" => t with { LazyExpertRouter = v != 0 },
             _ => null,
         };
     }

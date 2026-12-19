@@ -46,6 +46,12 @@ public sealed record ReadingTuning
     /// </summary>
     public bool LazyExpertRouter { get; init; }
 
+    /// <summary>
+    /// The formula detector runs on a scanned page (or image area) whose OCR lines hold at least this many math cue
+    /// characters (<c>=</c>, <c>±</c>, <c>√</c>, Greek letters, ...; Python: 1, any).
+    /// </summary>
+    public int MathCues { get; init; } = 1;
+
     /// <summary>Whether this is Python's reading.</summary>
     public bool IsPython => this == Python;
 }

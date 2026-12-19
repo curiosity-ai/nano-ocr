@@ -107,6 +107,48 @@ public static class Rules
     }
 
     /// <summary>
+    /// <c>cv2.morphologyEx(mask, MORPH_OPEN, ones((1, k)))</c> for a 0/1 mask, by runs: within a run [s, e) of ones the
+    /// erosion keeps the x whose window <c>[x − a, x − a + k)</c> (cut to the row) lies in the run, an interval [p, q), and
+    /// the dilation (the same window) sets <c>[p + a − k + 1, q + a)</c>; OpenCV's borders never win (a = k / 2).
+    /// </summary>
+    internal static GrayImage OpenRows(GrayImage mask, int k)
+    {
+        int w = mask.Width, h = mask.Height, a = k / 2;
+        var o = new GrayImage(w, h);
+        if (k <= 1)
+        {
+            mask.Pixels.AsSpan(0, w * h).CopyTo(o.Pixels);
+            return o;
+        }
+
+        for (int y = 0; y < h; y++)
+        {
+            ReadOnlySpan<byte> row = mask.Pixels.AsSpan(y * w, w);
+            Span<byte> dst = o.Pixels.AsSpan(y * w, w);
+            int x = 0;
+            while (x < w)
+            {
+                int s0 = row[x..].IndexOfAnyExcept((byte)0);
+                if (s0 < 0) break;
+                s0 += x;
+                int e = row[s0..].IndexOf((byte)0);
+                int e0 = e < 0 ? w : s0 + e;
+                int p = s0 == 0 ? 0 : s0 + a;              // eroded run [p, q)
+                int q = e0 == w ? w : e0 + a - k + 1;
+                if (q > p)
+                {
+                    int lo = Math.Max(0, p + a - k + 1), hi = Math.Min(w, q + a);
+                    dst[lo..hi].Fill(1);
+                }
+
+                x = e0;
+            }
+        }
+
+        return o;
+    }
+
+    /// <summary>
     /// <c>find_rules(gray, unit, seg_boxes)</c> → (horizontal rules <c>[M, 4]</c>, vertical rules <c>[M, 4]</c>), float32
     /// page pixels. <paramref name="unit"/> is the median text-line height (sets the minimum rule length).
     /// </summary>
@@ -126,9 +168,13 @@ public static class Rules
 
         if (!hit)
         {
-            GrayImage ho = Cv.MorphologyEx(b, MorphOp.Open, lh, 1);
-            GrayImage vo = Cv.MorphologyEx(b, MorphOp.Open, 1, lv);
-            pk = (Pieces(ho, true, 3), Pieces(vo, false, 3));
+            List<int[]>? ph = null, pv = null;   // horizontal and vertical are independent: at once
+            Core.Parallelism.Jobs([1.0, 1.0], j =>
+            {
+                if (j == 0) ph = Pieces(OpenRows(b, lh), true, 3);   // OpenRows = Cv.MorphologyEx(b, MorphOp.Open, lh, 1) on a 0/1 mask
+                else pv = Pieces(Cv.MorphologyEx(b, MorphOp.Open, 1, lv), false, 3);
+            });
+            pk = (ph!, pv!);
             lock (prep.Pieces)
             {
                 prep.Pieces[(lh, lv)] = pk;

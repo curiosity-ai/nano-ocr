@@ -111,6 +111,9 @@ public sealed partial class Converter
     {
         int H = gray.Height, W = gray.Width;
         if (!segs.Any(sg => sg.Source == "ocr" && sg.Text.EnumerateRunes().Any(r => CueSet.Contains(r.Value)))) return segs;
+        int cueMin = Options.EffectiveTuning.MathCues;
+        if (cueMin > 1 && segs.Where(sg => sg.Source == "ocr").Sum(sg => sg.Text.EnumerateRunes().Count(r => CueSet.Contains(r.Value))) < cueMin)
+            return segs;   // not Python's: too few math cues on the page to look for formulas
         List<FormulaBox> boxes = MathV1!.Detect(gray, PipelineOps.MathV1Thr, PipelineOps.InlThr);
         List<FormulaBox> inl = [.. boxes.Where(b => b.Cls == 1)];
         _inl = inl.Count > 0 ? new InlineState { Boxes = inl, LayerCover = layerCover } : null;

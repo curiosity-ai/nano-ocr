@@ -60,3 +60,21 @@ public sealed class RemapTests
         }
     }
 }
+
+/// <summary>The run-based horizontal opening of the rules pass against <see cref="Cv.MorphologyEx"/>.</summary>
+public sealed class RulesOpenTests
+{
+    [Fact]
+    public void OpenRowsEqualsMorphology()
+    {
+        var rng = new Random(11);
+        for (int t = 0; t < 300; t++)
+        {
+            int w = rng.Next(1, 90), h = rng.Next(1, 6), k = rng.Next(1, 40);
+            double density = rng.NextDouble();
+            var m = new GrayImage(w, h);
+            for (int i = 0; i < w * h; i++) m.Pixels[i] = rng.NextDouble() < density ? (byte)1 : (byte)0;
+            Assert.Equal(Cv.MorphologyEx(m, MorphOp.Open, k, 1).Pixels, Rules.OpenRows(m, k).Pixels);
+        }
+    }
+}
