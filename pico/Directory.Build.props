@@ -19,17 +19,39 @@
     <Product>PicoOCR</Product>
     <Description>PicoOCR: a pure C# port of the Indra OCR pipeline (line detection, CTC recognition, reading order, layout and markdown). No ONNX Runtime, no OpenCV.</Description>
     <Copyright>Copyright (c) 2026 Curiosity GmbH; Copyright (c) Datalab</Copyright>
-    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <!-- The code is Apache-2.0 (LICENSE), the Indra weights embedded in PicoOCR are Datalab's modified OpenRAIL-M
+         (MODEL_LICENSE), which restricts use: the packages carry both in one file and ask for acceptance. -->
+    <PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
     <PackageTags>ocr;picoocr;indra;document-parsing;layout;markdown;pdf</PackageTags>
     <PackageProjectUrl>https://github.com/curiosity-ai/nano-ocr</PackageProjectUrl>
     <RepositoryUrl>https://github.com/curiosity-ai/nano-ocr</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
   </PropertyGroup>
 
-  <!-- The repository README is the package README on nuget.org (its links are absolute for that reason). -->
+  <!-- pico/README.md is the package README on nuget.org (its links are absolute for that reason). -->
   <ItemGroup Condition="'$(IsPackable)' == 'true'">
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
+
+  <!-- LICENSE.txt, the package licence: LICENSE (Apache-2.0, the code) followed by MODEL_LICENSE (OpenRAIL-M, the
+       weights), written at pack time so the two files stay the only copies. -->
+  <Target Name="PicoPackageLicense" BeforeTargets="_GetPackageFiles" Condition="'$(IsPackable)' == 'true'">
+    <PropertyGroup>
+      <PicoLicenseFile>$(IntermediateOutputPath)LICENSE.txt</PicoLicenseFile>
+      <PicoLicenseText>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)LICENSE'))</PicoLicenseText>
+      <PicoModelLicenseText>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)MODEL_LICENSE'))</PicoModelLicenseText>
+    </PropertyGroup>
+    <ItemGroup>
+      <PicoLicenseLine Include="PicoOCR: the code is licensed under the Apache License 2.0 (first part below). The Indra OCR model weights embedded in the PicoOCR package are licensed by Datalab under the modified AI Pubs Open RAIL-M license (second part below), which restricts their use." />
+      <PicoLicenseLine Include="$([MSBuild]::Escape('$(PicoLicenseText)'))" />
+      <PicoLicenseLine Include="===============================================================================" />
+      <PicoLicenseLine Include="$([MSBuild]::Escape('$(PicoModelLicenseText)'))" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(PicoLicenseFile)" Lines="@(PicoLicenseLine)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <None Include="$(PicoLicenseFile)" Pack="true" PackagePath="\" Visible="false" />
+    </ItemGroup>
+  </Target>
 </Project>

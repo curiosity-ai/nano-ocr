@@ -18,7 +18,7 @@ into `PicoOcr.dll` as embedded resources, so the library needs no download at ru
 | math_dec_init.onnx | 919417fde9962c3318aeb478c1fe3955dd2bb8cd34476c68debed2ba39e5dcd6 |
 | math_dec_step.onnx | 5ff6e6cbaf0dea70314f66222a1469736a8c5e7994fab06a5b4e53c90469239f |
 
-The weights are under Datalab's modified OpenRAIL-M license (`MODEL_LICENSE`), not the
+The weights are under Datalab's modified OpenRAIL-M license ([`pico/MODEL_LICENSE`](../../../../MODEL_LICENSE)), not the
 Apache-2.0 license of the code.
 
 ## The page-type model

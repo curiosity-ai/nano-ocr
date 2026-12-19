@@ -1,16 +1,23 @@
 # PicoOCR — Pure C# Port of Indra OCR
 
-This repository is **PicoOCR, a pure C# re-implementation of Indra OCR** (the Python package `indra-ocr`
-0.3.1, Datalab). The original Python sources live in the upstream repository, <https://github.com/datalab-to/indra> (`pip install indra-ocr==0.3.1`), and
+`pico/` is **PicoOCR, a pure C# re-implementation of Indra OCR** (the Python package `indra-ocr`
+0.3.1, Datalab). It was published as NanoOCR until 26.12; that name now belongs to the C# port of Myna OCR at the
+repository root (see the root `CLAUDE.md`, which applies here too; this file wins inside `pico/`). Paths below are
+relative to `pico/`. The original Python sources live in the upstream repository, <https://github.com/datalab-to/indra> (`pip install indra-ocr==0.3.1`), and
 are the **normative specification: when C# and Python disagree, Python is right.** The original
 PyPI publish workflow is disabled (`.github/workflows/publish.yml.disabled`); do not re-enable it.
 The C# packages (`PicoOCR`, `PicoOCR.Cli`) are published to NuGet by Azure DevOps,
-[`.devops/azure-pipelines.yml`](.devops/azure-pipelines.yml), on every push to `main` — the same
+[`../.devops/azure-pipelines.yml`](../.devops/azure-pipelines.yml) (shared with NanoOCR), on every push to `main` — the same
 setup as `curiosity-ai/sentence-transformers-sharp`: one CalVer version (`yy.M.<buildId>`) stamped
-on every package of a run via `/p:Version`, the repository README as the package README (so its
+on every package of a run via `/p:Version`, `pico/README.md` as the package README (so its
 links are absolute GitHub URLs). The tool is a .NET 10 RID-specific tool (`RuntimeIdentifiers` in
 `PicoOcr.Cli.csproj`): `dotnet pack` writes a pointer package and one framework-dependent
-`PicoOCR.Cli.<rid>` package per runtime, and the pipeline pushes the pointer last.
+`PicoOCR.Cli.<rid>` package per runtime, and the pipeline pushes the pointers last.
+
+**Licences.** The code is Apache-2.0 (`LICENSE`); the Indra weights in `src/PicoOcr/Models/Assets` are Datalab's
+modified OpenRAIL-M (`MODEL_LICENSE`), which restricts use. The packages therefore use `PackageLicenseFile`: a
+`LICENSE.txt` written at pack time from the two files (`PicoPackageLicense` in `Directory.Build.props`), with
+`PackageRequireLicenseAcceptance` on. Never declare the packages plain `Apache-2.0`.
 
 The port owns its tensor math, ONNX graph interpreter, image operations and PDF text layer. **It
 does not use ONNX Runtime, OpenCV, or any other inference or vision library.** SkiaSharp decodes

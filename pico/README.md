@@ -6,6 +6,10 @@ PicoOCR is a pure C# port of [Indra OCR](https://github.com/datalab-to/indra) (D
 OCR pipeline): line detection, CTC line recognition, reading order, layout classes and markdown,
 plus the PDF text layer, Chinese routing and the optional LaTeX math reader.
 
+PicoOCR was published as NanoOCR until 26.12. That name now belongs to the C# port of Myna OCR in the same
+repository ([NanoOCR](https://github.com/curiosity-ai/nano-ocr#readme)), whose code and model weights are all
+Apache-2.0. PicoOCR's weights are not: see [License](#license); its packages ask you to accept both licences.
+
 - **No ONNX Runtime, no OpenCV, no Python.** The ten Indra models run on this library's own ONNX
   interpreter and SIMD kernels (`System.Numerics.Tensors`, `Vector<T>`, AVX2 gathers); the image
   operations the pipeline needs are bit-exact ports of OpenCV's.
@@ -31,7 +35,7 @@ The original Python implementation, [Indra OCR](https://github.com/datalab-to/in
 library package). The tool is published per platform — `win-x64`, `win-arm64`, `linux-x64`,
 `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `osx-x64`, `osx-arm64` — and `dotnet tool
 install` (.NET 10 SDK) downloads only the one for your machine. Versions are CalVer (`yy.M.build`), published from `main` by
-[`.devops/azure-pipelines.yml`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/.devops/azure-pipelines.yml).
+[`.devops/azure-pipelines.yml`](https://github.com/curiosity-ai/nano-ocr/blob/main/.devops/azure-pipelines.yml).
 
 ## Quick start
 
@@ -284,7 +288,7 @@ overlaps the orientation model. `pico-ocr bench page.png --threads 1` prints
 a machine header (CPU, ISA, FMA and bandwidth ceilings, jitter) before its stage timings. Details,
 and the experiments that did not pay, are in [`CLAUDE.md`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/CLAUDE.md).
 
-## Repository layout
+## Layout of `pico/`
 
 ```
 src/PicoOcr/             the library (NuGet: PicoOCR)
@@ -293,18 +297,20 @@ src/PicoOcr/             the library (NuGet: PicoOCR)
   Imaging/               OpenCV ports, SkiaSharp IO, TIFF/CCITT
   Pdf/                   PDFium bindings
   Pipeline/              the Indra pipeline (one file per Python module)
-  Models/Assets/         the embedded models (Indra's under OpenRAIL-M, see MODEL_LICENSE; pagetype.onnx Apache-2.0)
+  Models/Assets/         the embedded models (Indra's under OpenRAIL-M, see pico/MODEL_LICENSE; pagetype.onnx Apache-2.0)
   Routing/               PageClassifier and PageRouter
   PicoOCR.cs             the PaddleOCR-style API
 src/PicoOcr.Cli/         pico-ocr (NuGet: PicoOCR.Cli, a .NET tool)
 tests/PicoOcr.Tests/     parity and unit tests
 tools/reference/         Python scripts that produce the reference fixtures
 tools/pagetype/          training and evaluation of the page-type model
-.devops/                 the Azure DevOps pipeline that publishes the packages
+../.devops/              the Azure DevOps pipeline that publishes the packages (at the repository root, shared with NanoOCR)
 ```
 
 ## License
 
-The code is Apache 2.0 ([`LICENSE`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/LICENSE)). The model weights are Datalab's, under their modified
-OpenRAIL-M license ([`MODEL_LICENSE`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/src/PicoOcr/Models/Assets/MODEL_LICENSE)): free for research, personal use
+The code is Apache 2.0 ([`pico/LICENSE`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/LICENSE)). The model weights are Datalab's, under their modified
+OpenRAIL-M license ([`pico/MODEL_LICENSE`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/MODEL_LICENSE)): free for research, personal use
 and startups under $20M in funding or revenue, and not for use competing with Datalab's API.
+
+The `PicoOCR` and `PicoOCR.Cli` packages carry both texts in one `LICENSE.txt` and require accepting it on install.
