@@ -127,6 +127,12 @@ public sealed class Structure
         foreach (int s in segsWithWords)
         {
             segCls.AsSpan(s * nc, nc).CopyTo(q0);
+            // not Python's: the normalised class probabilities, for the table-quality signals (no effect on the reading)
+            float tot = 0;
+            for (int c = 0; c < nc; c++) tot += q0[c];
+            var wp = new float[nc];
+            for (int c = 0; c < nc; c++) wp[c] = q0[c] / System.Math.Max(tot, 1e-9f);
+            segs[s].WgProbs = wp;
             q0[Pic] = -1.0f;
             segs[s].Wg = WordGraph.ToLabel[WordGraph.Classes[Pipeline.Py.ArgMax(q0)]];
         }
@@ -153,7 +159,14 @@ public sealed class Structure
     // ------------------------------------------------------------------ tables
 
     /// <summary><c>table_html</c>: HTML of a table block's segments, or null when it has fewer than two words.</summary>
-    public string? TableHtml(IReadOnlyList<Seg> segs)
+    public string? TableHtml(IReadOnlyList<Seg> segs) => TableHtml(segs, null);
+
+    /// <summary>
+    /// <see cref="TableHtml(IReadOnlyList{Seg})"/>, recording on <paramref name="evidence"/> (when given) how decided the
+    /// table pass was: the mean ambiguity <c>1 - |2p - 1|</c> of its same-cell, same-row and same-column edges after the
+    /// TabNet blend. Not Python's; the HTML is the same with or without it.
+    /// </summary>
+    public string? TableHtml(IReadOnlyList<Seg> segs, Tables.TableEvidence? evidence)
     {
         var (words, wseg) = Words(segs);
         if (words.Count < 2) return null;
@@ -216,6 +229,13 @@ public sealed class Structure
             for (int i = 0; i < tab.Length; i++) tab[i] = a1 * tab[i] + a2 * Nt[i];
         }
 
+        if (evidence is not null)
+        {
+            evidence.CellAmbiguity = Ambiguity(HV[0]);
+            evidence.RowAmbiguity = Ambiguity(HV[1]);
+            evidence.ColumnAmbiguity = Ambiguity(HV[2]);
+        }
+
         // cells: clusters over same-cell edges, from segment pieces
         int[] piece = Pieces(words, wseg);
         int npc = piece.Max() + 1;
@@ -255,6 +275,14 @@ public sealed class Structure
         List<TabWord> tw = [.. words.Select(w => new TabWord(w.Box[0], w.Box[1], w.Box[2], w.Box[3], w.Text))];
         st = MergeComplementary(st, cb, [.. cells.Select(c => PyUnicode.Strip(TabNet.CellText(tw, c)).Length > 0)]);
         return TabNet.Html(tw, st);
+    }
+
+    private static double Ambiguity(List<double> p)
+    {
+        if (p.Count == 0) return 0;
+        double a = 0;
+        foreach (double v in p) a += 1 - System.Math.Abs(2 * v - 1);
+        return a / p.Count;
     }
 
     private static List<(long, long, double, long)> Zip((long[] A, long[] B, double[] S, long[] C) t) => Zip(t.A, t.B, t.S, t.C);

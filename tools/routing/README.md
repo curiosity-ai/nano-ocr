@@ -68,6 +68,10 @@ routed engine's. 174 pages (the sets above minus lines):
 
 (`preferTableStructure` raises the routed TEDS of the 51-page sample from 0.649 to 0.852.)
 
+`preferTableStructure` is all or nothing. `tools/tables/README.md` fits a per-table confidence (`TableEscalation`, from
+`MynaOcrOptions.TableQuality`) that re-reads only the pages whose tables Myna likely got wrong or missed:
+`PageRouting.Recommend(page, TableEscalationOptions.Default)`.
+
 ## Recalibrating the classifier
 
 The page-type model's verdict is checked against Myna's reading (`PageClassifier.FromModel`). What changed, and on what:

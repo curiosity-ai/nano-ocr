@@ -2,6 +2,7 @@ using System.Diagnostics;
 using MynaOcr.Core;
 using MynaOcr.Imaging;
 using MynaOcr.Pipeline;
+using MynaOcr.Tables;
 
 namespace MynaOcr;
 
@@ -30,13 +31,16 @@ public sealed partial class Converter
         bool stray = PipelineOps.StrayHanPage(segs);
         if (stray) segs = PipelineOps.DropStrayHan(segs);
         List<Block> blocks = Blocks(gray, segs, t, layer);
+        PageTableEvidence? pte = _frameTables;
         if (stray || !segs.Any(sg => PipelineOps.HasHan(sg.Text)))
             foreach (Block bl in blocks)
                 if (!string.IsNullOrEmpty(bl.Html) && PipelineOps.HasHan(bl.Html)) bl.Html = PipelineOps.RemoveHan(bl.Html);
         List<float[]> obst = layer is not null && layer.Turned == 0
             ? [.. layer.ImageBoxes.Select(b => new[] { (float)b[0], (float)b[1], (float)b[2], (float)b[3] })]
             : [];
-        return Assemble(W, H, segs, blocks, source, t, obst);
+        Page page = Assemble(W, H, segs, blocks, source, t, obst);
+        page.TableEvidence = pte;
+        return page;
     }
 
     /// <summary><c>_assemble</c>: reading order and HTML.</summary>
@@ -56,6 +60,8 @@ public sealed partial class Converter
     private List<Block> Blocks(GrayImage gray, List<Seg> segs, Dictionary<string, double> t, RenderedPage? layer)
     {
         long t0 = Stopwatch.GetTimestamp();
+        _frameRules = null;
+        _frameTables = null;
         var hwv = new Dictionary<int, (string Text, List<Word> Words)>();
         int nOcr = segs.Count(sg => sg.Source == "ocr");
         int nAlt = segs.Count(sg => sg.Alt is not null);
@@ -127,6 +133,7 @@ public sealed partial class Converter
             t["slanet_ms"] = Ms(t0);
         }
 
+        if (Options.TableQuality) _frameTables = TableSignals.Measure(gray.Width, gray.Height, segs, blocks, _frameRules);
         return blocks;
     }
 
@@ -182,8 +189,10 @@ public sealed partial class Converter
             if (st.UsesRules && gray.Width * gray.Height > 1)
             {
                 List<float[]> sb = [.. segs.Select(s => s.Box)];
-                var (hr, vr) = Rules.FindRules(gray, MedianHeight(segs), sb);
+                double unit = MedianHeight(segs);
+                var (hr, vr) = Rules.FindRules(gray, unit, sb);
                 rules = ([.. hr], [.. vr]);
+                if (Options.TableQuality && !_mirrored && _frameRules is null) _frameRules = (rules.Value.Item1, rules.Value.Item2, unit);
             }
 
             return st.Blocks(segs, W, H, rules);
@@ -293,7 +302,15 @@ public sealed partial class Converter
         foreach (Block bl in blocks)
         {
             if (bl.Label != "table") continue;
-            string? h = read([.. bl.Segs.Select(i => PipelineOps.Spaced(segs[i]))]);
+            List<Seg> sp = [.. bl.Segs.Select(i => PipelineOps.Spaced(segs[i]))];
+            TableEvidence? ev = Options.TableQuality ? new TableEvidence() : null;
+            string? h = ev is not null && Structure is not null ? Structure.TableHtml(sp, ev) : read(sp);
+            if (ev is not null)
+            {
+                ev.Myna = TableShapeInfo.Of(h);
+                bl.TableEvidence = ev;
+            }
+
             if (!string.IsNullOrEmpty(h) && BlockRules.TableColumns(h) >= 2 && BlockRules.OneLineRows(segs, bl.Segs)) h = null;
             if (!string.IsNullOrEmpty(h) && BlockRules.TableColumns(h) >= 2 && !BlockRules.ListTable(h)) bl.Html = h;
             else bl.Label = !string.IsNullOrEmpty(h) && BlockRules.ListTable(h) ? "list" : "text";

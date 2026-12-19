@@ -40,6 +40,10 @@ public sealed class Seg
     public double AltConf { get; set; }
     /// <summary>WordGraph's own label for this segment.</summary>
     public string? Wg { get; set; }
+    /// <summary>Not in Python: WordGraph's class probabilities summed over the segment's words, normalised to sum 1, in
+    /// <c>WordGraph.Classes</c> order (null when the segment was not laid out by WordGraph). Read by the table-quality
+    /// signals (<see cref="MynaOcrOptions.TableQuality"/>).</summary>
+    public float[]? WgProbs { get; set; }
 
     /// <summary><c>dataclasses.replace(seg)</c>: a shallow copy (lists and boxes shared, as in Python).</summary>
     public Seg Clone() => (Seg)MemberwiseClone();
@@ -62,6 +66,9 @@ public sealed class Block
     public float[] Box { get; set; }
     /// <summary>Set for blocks rendered specially (tables).</summary>
     public string? Html { get; set; }
+    /// <summary>Not in Python: what the table stages measured about this table block, when
+    /// <see cref="MynaOcrOptions.TableQuality"/> is on (null otherwise).</summary>
+    public Tables.TableEvidence? TableEvidence { get; set; }
 
     public Block Clone() => (Block)MemberwiseClone();
 }
@@ -94,6 +101,10 @@ public sealed class Page
     /// <summary>Not in Python: the page image as it was read (PDF pages rendered), when
     /// <see cref="MynaOcrOptions.KeepImages"/> is on.</summary>
     public Imaging.GrayImage? Image { get; set; }
+
+    /// <summary>Not in Python: page-level table signals (ruled grids no table block covers, table-like lines outside
+    /// table blocks), when <see cref="MynaOcrOptions.TableQuality"/> is on.</summary>
+    public Tables.PageTableEvidence? TableEvidence { get; set; }
 }
 
 /// <summary>Box helpers (document.union and the numpy idioms around boxes).</summary>

@@ -28,7 +28,7 @@ internal static class Program
     private const string Usage =
         "usage: myna-ocr [-h] [--models MODELS] [--out OUT] [--json] [--html] [--md] [--overlay] [--pdf] [--format {md,html,json}]\n" +
         "                [--pages PAGES] [--threads THREADS] [--dpi DPI] [--no-math] [--keep-furniture] [--plain] [--merge-tables]\n" +
-        "                [--title-levels] [--no-doc-title] [--classify] [--no-sideways] [--slanet] [--slanet-model F] inputs [inputs ...]\n" +
+        "                [--title-levels] [--no-doc-title] [--classify] [--no-sideways] [--slanet] [--slanet-model F] [--tables] inputs [inputs ...]\n" +
         "       myna-ocr classify [--models DIR] [--no-model] [--pages N] [--threads N] inputs [inputs ...]\n" +
         "       myna-ocr bench [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways] [--slanet] inputs [inputs ...]\n" +
         "       myna-ocr download [--models DIR]";
@@ -69,6 +69,8 @@ options that are not Python's:
                      (the sideways fallback is on by default; off, every output equals Python's)
   --slanet           table structure from PaddleOCR's SLANet_plus, cells filled with Myna's text (off by default)
   --slanet-model F   the converted slanet_plus.onnx (default: the model folder's, else the MynaOCR.Models package's)
+  --tables           write <name>.tables.json: each table's quality signals and whether PaddleOCR-VL should re-read
+                     it (TableEscalation; with --classify the page-type probabilities are among the signals)
   --reference        read exactly as the Python pipeline reads (the library's speed settings off)
   --tune NAME=VALUE  one speed setting (batch, batch-width, hw-conf, hw-lexskip; see ReadingTuning)
   --sequential       read the inputs one page at a time with every thread on the page (by default several pages are
@@ -84,7 +86,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         public string? Models;
         public string Out = ".";
         public bool Json, Html, Md, Overlay, Pdf;
-        public bool NoMath, KeepFurniture, Classify, NoSideways, SlaNet, Sequential, Reference;
+        public bool NoMath, KeepFurniture, Classify, NoSideways, SlaNet, Sequential, Reference, Tables;
         public string? SlaNetModel;
         public ReadingTuning Tuning = ReadingTuning.Default;
         public MarkdownOptions Markdown = MarkdownOptions.Default;
@@ -139,6 +141,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--classify": a.Classify = true; break;
                 case "--no-sideways": a.NoSideways = true; break;
                 case "--slanet": a.SlaNet = true; break;
+                case "--tables": a.Tables = true; break;
                 case "--slanet-model": a.SlaNetModel = Next(); a.SlaNet = true; if (a.SlaNetModel is null) return Error("argument --slanet-model: expected one argument"); break;
                 case "--sequential": a.Sequential = true; break;
                 case "--reference": a.Reference = true; break;
@@ -174,7 +177,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
             ocr = new MynaOCR(new MynaOcrOptions
             {
                 ModelDir = a.Models, Threads = a.Threads, Math = !a.NoMath, ClassifyPages = a.Classify, SidewaysFallback = !a.NoSideways, SlaNet = a.SlaNet, SlaNetModel = a.SlaNetModel,
-                Markdown = a.Markdown, KeepFurniture = a.KeepFurniture, Reference = a.Reference, Tuning = a.Tuning,
+                TableQuality = a.Tables, Markdown = a.Markdown, KeepFurniture = a.KeepFurniture, Reference = a.Reference, Tuning = a.Tuning,
             });
         }
         catch (InvalidOperationException e)
@@ -239,6 +242,48 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         return failed > 0 ? 1 : 0;
     }
 
+    /// <summary>
+    /// <c>--tables</c>: per page, the table-quality signals and the escalation decision (<see cref="TableEscalation"/>):
+    /// each table's HTML, box, features and risk, and the page's features and missed-table risk.
+    /// </summary>
+    private static string TablesJson(List<OcrPage> pages)
+    {
+        static PyDict Named(IReadOnlyList<string> names, double[] v)
+        {
+            var d = new PyDict();
+            for (int k = 0; k < names.Count; k++) d.Add(names[k], v[k]);
+            return d;
+        }
+
+        var o = new List<object?>();
+        foreach (OcrPage p in pages)
+        {
+            TableEscalationDecision dec = TableEscalation.Decide(p);
+            o.Add(new PyDict
+            {
+                { "page", p.Index },
+                { "width", p.Page.Width },
+                { "height", p.Page.Height },
+                { "escalate", dec.Escalate },
+                { "missed_table_risk", dec.MissedTableRisk },
+                { "reason", dec.Reason },
+                { "features", Named(TableEscalation.PageFeatureNames, TableEscalation.PageFeatures(p.Page)) },
+                { "tables", dec.Tables.Select(t => (object?)new PyDict
+                    {
+                        { "block", t.Block },
+                        { "box", t.Box.Select(v => (object?)(double)v).ToList() },
+                        { "real", t.Real },
+                        { "wrong", t.Wrong },
+                        { "risk", t.Risk },
+                        { "html", t.Html },
+                        { "features", Named(TableEscalation.FeatureNames, TableEscalation.Features(t.Evidence)) },
+                    }).ToList() },
+            });
+        }
+
+        return PyJson.Dumps(o, 1);
+    }
+
     /// <summary><c>_convert_one</c>: write one converted input's outputs as OUT/&lt;name&gt;.*; returns the number of pages.</summary>
     private static int WriteOne(List<OcrPage> ocrPages, string path, Options a, string name)
     {
@@ -256,6 +301,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         if (a.Json) File.WriteAllText(Path.Combine(a.Out, $"{name}.json"), Export.DocumentJson(path, pages), utf8);
         if (a.Html) File.WriteAllText(Path.Combine(a.Out, $"{name}.html"), Export.DocumentHtml(pages), utf8);
         if (a.Md) File.WriteAllText(Path.Combine(a.Out, $"{name}.md"), MynaOCR.MarkdownText(ocrPages) + "\n", utf8);
+        if (a.Tables) File.WriteAllText(Path.Combine(a.Out, $"{name}.tables.json"), TablesJson(ocrPages), utf8);
         if (a.Overlay || a.Pdf)
         {
             foreach (string old in Directory.EnumerateFiles(a.Out, $"{name}.p*.png"))   // overlays of an earlier run with more pages

@@ -112,7 +112,7 @@ taken on one thread, since concurrent batches reach the models in another order.
 ## Extensions that are not Python's
 
 Everything the Python package does not do lives behind `MynaOcrOptions` (`Math`, `ClassifyPages`, `KeepImages`,
-`SidewaysFallback`, `Markdown`, `KeepFurniture`, `SlaNet`) and is validated against its own reference (README, *Validation*). An
+`SidewaysFallback`, `Markdown`, `KeepFurniture`, `SlaNet`, `TableQuality`) and is validated against its own reference (README, *Validation*). An
 extension may be on by default only when it leaves every corpus page byte-identical to Python and changes no model run
 (`SidewaysTests.CorpusUnchanged` proves that by replay for the sideways fallback); the HTML and JSON stay Python's, and
 the markdown is rendered from the same block texts as the HTML. Code ported from NanoOCR (`Output/Markdown/`, `Routing/`)

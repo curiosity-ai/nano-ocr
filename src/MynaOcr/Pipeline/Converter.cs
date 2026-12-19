@@ -32,6 +32,8 @@ public sealed partial class Converter
     private InlineState? _inl;                   // self._inl
     private bool _mirrored;                      // self._mirrored
     private (double W, double H) _pageSize;      // pdfpage.PAGE_SIZES for the page just loaded
+    private (float[][] Hr, float[][] Vr, double Unit)? _frameRules;   // the frame's ruling lines (MynaOcrOptions.TableQuality)
+    private global::MynaOcr.Tables.PageTableEvidence? _frameTables;                      // the frame's page-level table signals (the same)
     private GrayImage? _lastImage;               // the PDF page just rendered (MynaOcrOptions.KeepImages)
 
     /// <summary><c>Converter(models, threads)</c>: Python's reading (<see cref="MynaOcrOptions.Reference"/>).

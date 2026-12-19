@@ -241,7 +241,7 @@ public sealed partial class Converter
             blocks.InsertRange(at, sblocks);
             t["sideways_q"] = q;
             t["sideways_lines"] = side.Count;
-            var outp = new Page { Width = page.Width, Height = page.Height, Segs = [.. segs, .. side], Blocks = blocks, Source = page.Source, Timings = t, Type = page.Type };
+            var outp = new Page { Width = page.Width, Height = page.Height, Segs = [.. segs, .. side], Blocks = blocks, Source = page.Source, Timings = t, Type = page.Type, TableEvidence = page.TableEvidence };
             outp.Html = Render.PageHtml(outp);
             return outp;
         }

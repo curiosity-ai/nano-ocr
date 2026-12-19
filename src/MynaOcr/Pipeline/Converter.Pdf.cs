@@ -183,10 +183,12 @@ public sealed partial class Converter
         int H = pg.Gray.Height, W = pg.Gray.Width;
         List<Seg> main = [.. segs.Where(s => s.Quarter != q)];
         List<Block> blocks = Blocks(pg.Gray, main, t, pg);
+        global::MynaOcr.Tables.PageTableEvidence? pte = _frameTables;
         RenderedPage ps = PdfPage.Turn(pg, q);
         int Hs = ps.Gray.Height, Ws = ps.Gray.Width;
         List<Seg> side = [.. TextLines.Segments(TextLines.Words(ps.Chars)).Where(s => s.Quarter == 0).Select(LayerFixes.FromText)];
         List<Block> sblocks = Blocks(ps.Gray, side, t, ps);
+        if (_frameTables is { } ste) pte = global::MynaOcr.Tables.PageTableEvidence.Combine(pte, ste);
         int back = (4 - q) % 4;
         foreach (Seg s in side)
         {
@@ -203,7 +205,9 @@ public sealed partial class Converter
             b.Segs = [.. b.Segs.Select(i => n + i)];
         }
 
-        return Assemble(W, H, [.. main, .. side], [.. blocks, .. sblocks], source, t);
+        Page two = Assemble(W, H, [.. main, .. side], [.. blocks, .. sblocks], source, t);
+        two.TableEvidence = pte;
+        return two;
     }
 
     /// <summary>The crop of a text-layer line for re-reading (a level centre line from x0 to x1 at cy, height h).</summary>

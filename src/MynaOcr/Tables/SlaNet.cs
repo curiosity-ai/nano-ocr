@@ -10,6 +10,10 @@ public sealed record SlaNetStructure(IReadOnlyList<string> Tokens, IReadOnlyList
 {
     /// <summary>The structure was cut off by the decoder's length limit (<see cref="SlaNet.MaxTokens"/>).</summary>
     public bool Truncated => Tokens.Count >= SlaNet.MaxTokens;
+
+    /// <summary>Each kept token's probability (<see cref="Score"/> is their mean). Not PaddleX's: read by the table-quality
+    /// signals.</summary>
+    public IReadOnlyList<float> TokenScores { get; init; } = [];
 }
 
 /// <summary>
@@ -173,6 +177,6 @@ public sealed class SlaNet
             sc.Add(p[c]);
         }
 
-        return new SlaNetStructure(toks, boxes, sc.Count > 0 ? Py.Mean(sc.ToArray()) : 0f);
+        return new SlaNetStructure(toks, boxes, sc.Count > 0 ? Py.Mean(sc.ToArray()) : 0f) { TokenScores = sc };
     }
 }

@@ -40,10 +40,23 @@ public static partial class SlaNetTables
             int[] rect = CropRect(gray.Width, gray.Height, bl, segs);
             SlaNetStructure st = net.Read(Crop(gray, rect));
             read++;
+            TableEvidence? ev = bl.TableEvidence;
+            if (ev is not null)
+            {
+                ev.SlaNetRead = true;
+                ev.SlaNetTokens = st.Tokens.Count;
+                ev.SlaNetTruncated = st.Truncated;
+                ev.SlaNetScore = st.Score;
+                ev.SlaNetMinScore = st.TokenScores.Count > 0 ? st.TokenScores.Min() : 0;
+                ev.SlaNetLowShare = st.TokenScores.Count > 0 ? (double)st.TokenScores.Count(p => p < 0.9f) / st.TokenScores.Count : 0;
+            }
+
             if (st.Boxes.Count == 0) continue;
             List<float[]> cells = [.. st.Boxes.Select(b => new[] { b[0] + rect[0], b[1] + rect[1], b[2] + rect[0], b[3] + rect[1] })];
             string h = Fill(st.Tokens, cells, segs, bl.Segs);
+            if (ev is not null) ev.SlaNet = TableShapeInfo.Of(h);
             if (!UseSlaNet(bl.Html, h)) continue;
+            if (ev is not null) ev.SlaNetReplaced = true;
             bl.Html = h;
             replaced++;
         }

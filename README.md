@@ -55,6 +55,7 @@ library reads no environment variables. `MynaOcrOptions` (configuration in code)
 | `ClassifyPages` / `KeepImages` | false | NanoOCR's page-type model on each upright page (`Page.Type`), the page image on `Page.Image`, for `PageRouter` |
 | `SidewaysFallback` | true | read a large unread inked region of a scanned page a quarter turn (below) |
 | `SlaNet` / `SlaNetModel` | false / null | table structure from PaddleOCR's SLANet_plus, cells filled with Myna's text (below); the model from `slanet_plus.onnx` in the model folder, else the `MynaOCR.Models` package, unless `SlaNetModel` names a file |
+| `TableQuality` | false | record what the table stages measured about each table (`Block.TableEvidence`, `Page.TableEvidence`) for `TableEscalation` (below); runs no model, changes no output |
 
 **Markdown.** `Output/Markdown` is NanoOCR's port of PaddleX's markdown (itself following PaddleOcrSharp). Myna's labels
 map onto PaddleOCR's: `heading` → `paragraph_title` (numbering decides the depth; the opening heading clearly larger than
@@ -87,6 +88,29 @@ var router = new PageRouter<string>(myna)
     .When(c => PageRouting.Recommend(c).Engine == OcrEngine.PaddleOcrVL, page => paddle.Parse(page.Image!))
     .When(c => PageRouting.Recommend(c).Engine == OcrEngine.Florence2, page => florence.Read(page.Image!))
     .Otherwise(page => page.Ocr.Markdown);
+```
+
+**Which tables to re-read.** Myna's words on table pages are as good as PaddleOCR-VL's, its table structure is not
+(TEDS ~0.5 against ~0.93), and `preferTableStructure` re-reads every `TableOrComplex` page. With `TableQuality` (and
+`SlaNet`) on, `TableEscalation` scores each table instead: `Real` (is it a table: area, two rows or more) × `Wrong` (would
+PaddleOCR-VL read it better by more than 0.1 TEDS: share of empty cells, spanning cells), plus a missed-table risk for
+pages without a table block (ruled grids no table covers, lines WordGraph calls table, the page-type model's table
+probability). Fitted on 115 OmniDocBench pages (`tools/tables/README.md`; table AUC 0.79 by page-grouped cross-validation
+and on 40 held-out pages); on the pages routing keeps with Myna, re-reading the pages whose risk reaches 0.6 recovers 72%
+of the TEDS gain of re-reading every page at 48% of PaddleOCR-VL's time (TEDS 0.543 → 0.824), where re-reading every page
+with a table recovers 70% at 74% and `preferTableStructure` 46% at 33%. It does not reach 70% at 30%: a third of the gain
+is tables the layout missed, and a page costs a page. Off by default; nothing changes unless asked:
+
+```csharp
+var myna = new MynaOCR(new MynaOcrOptions { ClassifyPages = true, KeepImages = true, SlaNet = true, TableQuality = true });
+var router = new PageRouter<string>(myna)
+    .When(c => true, page => PageRouting.Recommend(page, TableEscalationOptions.Default).Engine switch
+    {
+        OcrEngine.PaddleOcrVL => paddle.Parse(page.Image!),
+        OcrEngine.Florence2 => florence.Read(page.Image!),
+        _ => page.Ocr.Markdown,
+    });
+// or per page: TableEscalation.Decide(ocrPage) -> Escalate, Tables (risk per table, with box), Regions, MissedTableRisk
 ```
 
 **Sideways fallback.** Myna turns a scanned page as a whole. A page with an upright running head and a table printed a
@@ -188,7 +212,7 @@ was; *Validation*).
 myna-ocr download [--models DIR]                      # the released model folder from Hugging Face
 myna-ocr INPUT [INPUT ...] [--models DIR] [--out DIR] [--json] [--html] [--md] [--overlay] [--pdf] [--format md|html|json]
          [--pages N] [--threads 4] [--dpi 300] [--no-math] [--keep-furniture] [--plain] [--merge-tables] [--title-levels]
-         [--no-doc-title] [--classify] [--no-sideways] [--slanet] [--slanet-model F] [--reference] [--tune NAME=VALUE]
+         [--no-doc-title] [--classify] [--no-sideways] [--slanet] [--slanet-model F] [--tables] [--reference] [--tune NAME=VALUE]
          [--sequential]
 myna-ocr classify FILES [--models DIR] [--no-model]   # each page's category and the page-type probabilities
 myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways] [--slanet]

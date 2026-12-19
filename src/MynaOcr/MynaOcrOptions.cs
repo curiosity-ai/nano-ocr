@@ -70,6 +70,14 @@ public sealed class MynaOcrOptions
     /// <c>MynaOCR.Models</c> package). Read only with <see cref="SlaNet"/> on.</summary>
     public string? SlaNetModel { get; set; }
 
+    /// <summary>
+    /// Not in Python: record what the table stages measured about each table (recognition confidence, WordGraph's table
+    /// and edge probabilities, Myna's table against SLANet's, fragments, ruling lines) on <see cref="Block.TableEvidence"/>
+    /// and <see cref="Page.TableEvidence"/>, for <see cref="Routing.TableEscalation"/> (which tables PaddleOCR-VL should
+    /// re-read). Costs no model run; off by default, and the reading is the same either way.
+    /// </summary>
+    public bool TableQuality { get; set; }
+
     /// <summary>The markdown flavour and the document-level passes (title, heading levels, tables across pages).</summary>
     public MarkdownOptions Markdown { get; set; } = MarkdownOptions.Default;
 

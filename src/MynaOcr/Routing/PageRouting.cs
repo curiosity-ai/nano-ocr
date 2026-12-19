@@ -53,7 +53,8 @@ public sealed record EngineRecommendation(OcrEngine Engine, bool SlaNet, string 
 /// Tables are the one judgement call: PaddleOCR-VL's table structure is far better (TEDS 0.95 against 0.44 on pages with
 /// tables) at 20-70 s a page, while its words are no better. The default keeps table pages with Myna;
 /// <c>preferTableStructure</c> sends <see cref="PageCategory.TableOrComplex"/> pages to PaddleOCR-VL (OmniDocBench sample,
-/// routed: TEDS 0.649 → 0.852, 12 → 33 s a page).
+/// routed: TEDS 0.649 → 0.852, 12 → 33 s a page). <see cref="Recommend(RoutedPage, TableEscalationOptions?)"/> re-reads
+/// only the pages whose tables <see cref="TableEscalation"/> scores as likely wrong or missed.
 /// </para>
 /// <para>
 /// When the recommended engine is not installed, fails, or returns nothing, Myna's reading is the fallback: it has
@@ -105,5 +106,23 @@ public static class PageRouting
     {
         ArgumentNullException.ThrowIfNull(page);
         return Recommend(page.Category, preferTableStructure);
+    }
+
+    /// <summary>
+    /// The recommendation for a routed page, with its tables checked: a page the table says Myna should keep goes to
+    /// PaddleOCR-VL when <see cref="TableEscalation.Decide(Page, TableEscalationOptions?)"/> finds a table Myna likely
+    /// read wrong (or one its layout likely missed). The page must have been read with
+    /// <see cref="MynaOcrOptions.TableQuality"/> (and <see cref="MynaOcrOptions.SlaNet"/>, which the model was fitted
+    /// with); without the evidence no table escalates and this is <see cref="Recommend(RoutedPage, bool)"/>.
+    /// </summary>
+    /// <param name="page">The routed page.</param>
+    /// <param name="tables">The escalation thresholds (null: <see cref="TableEscalationOptions.Default"/>).</param>
+    public static EngineRecommendation Recommend(RoutedPage page, TableEscalationOptions? tables)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        EngineRecommendation r = Recommend(page.Category);
+        if (r.Engine != OcrEngine.Myna) return r;
+        TableEscalationDecision d = TableEscalation.Decide(page.Ocr.Page, tables);
+        return d.Escalate ? new EngineRecommendation(OcrEngine.PaddleOcrVL, false, "table structure likely wrong: " + d.Reason) : r;
     }
 }
