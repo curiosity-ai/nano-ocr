@@ -14,7 +14,6 @@ on scanned pages. Packages:
 | --- | --- |
 | `MynaOCR` | the library (native: SkiaSharp, PDFium) |
 | `MynaOCR.Models` | the released model folder embedded (53 MB); reference it and no model folder or download is needed |
-| `MynaOCR.Cli` | the `myna-ocr` .NET tool (`dotnet tool install -g MynaOCR.Cli`), models built in |
 
 ## Use
 
