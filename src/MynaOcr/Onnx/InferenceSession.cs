@@ -100,7 +100,7 @@ public sealed class InferenceSession
         }
 
         _graphOutputs = new HashSet<string>(_graph.Outputs.Select(o => o.Name), StringComparer.Ordinal);
-        _fusedNodes = FuseMatMulBias(FuseGatherExpanded(FuseSoftmaxPeak(Fuse(_nodes, _graphOutputs, _constants), _graphOutputs, _constants), _graphOutputs), _graphOutputs, _constants);
+        _fusedNodes = FuseMatMulBias(FuseGatherExpanded(FuseSoftmaxPeak(FuseMatMulSoftmax(Fuse(_nodes, _graphOutputs, _constants), _graphOutputs, _constants), _graphOutputs, _constants), _graphOutputs), _graphOutputs, _constants);
         _fusedKernels = _fusedNodes.Select(n => Operators.Resolve(n)!).ToArray();
         _plan = new Lazy<Plan>(() => BuildPlan(_nodes));
         _fusedPlan = new Lazy<Plan>(() => BuildPlan(_fusedNodes));
@@ -543,6 +543,110 @@ public sealed class InferenceSession
 
             removed[at] = true;
             replacement[at] = fused;
+        }
+
+        var result = new List<OnnxNode>(nodes.Count);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (replacement[i] is not null)
+            {
+                result.Add(replacement[i]!);
+            }
+            else if (!removed[i])
+            {
+                result.Add(nodes[i]);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// <c>MatMul(a, b) [→ Div(·, s) | Mul(·, s)] → Softmax → MatMul(·, v)</c>, with a constant scalar <c>s</c> and every
+    /// intermediate read only by the next node, becomes one <c>MatMulSoftmax</c> (see <c>Operators.MatMulSoftmax</c>),
+    /// which computes the same values a block of query rows at a time. It takes the place of the second product.
+    /// </summary>
+    private static List<OnnxNode> FuseMatMulSoftmax(List<OnnxNode> nodes, HashSet<string> graphOutputs, Dictionary<string, Tensor> constants)
+    {
+        var readers = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            foreach (string input in nodes[i].Inputs.Where(v => v.Length > 0))
+            {
+                (readers.TryGetValue(input, out var l) ? l : readers[input] = []).Add(i);
+            }
+        }
+
+        int Sole(string v) => !graphOutputs.Contains(v) && readers.TryGetValue(v, out var l) && l.Count == 1 ? l[0] : -1;
+        static bool Default(OnnxNode n) => n.Domain is "" or "ai.onnx";
+        var removed = new bool[nodes.Count];
+        var replacement = new OnnxNode?[nodes.Count];
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            OnnxNode mm = nodes[i];
+            if (mm.OpType != "MatMul" || !Default(mm) || removed[i] || mm.Inputs.Count != 2 || mm.Outputs.Count != 1)
+            {
+                continue;
+            }
+
+            int at = Sole(mm.Outputs[0]);
+            if (at < 0)
+            {
+                continue;
+            }
+
+            string? scalar = null, scaleOp = "";
+            int scaleNode = -1;
+            if (nodes[at] is { OpType: "Div" or "Mul" } sc && Default(sc) && sc.Inputs.Count == 2
+                && (sc.Inputs[0] == mm.Outputs[0] || sc.OpType == "Mul" && sc.Inputs[1] == mm.Outputs[0]) && sc.Inputs[0] != sc.Inputs[1])
+            {
+                string other = sc.Inputs[0] == mm.Outputs[0] ? sc.Inputs[1] : sc.Inputs[0];
+                if (!constants.TryGetValue(other, out Tensor? c) || c.Type != ElementType.Float || c.Length != 1)
+                {
+                    continue;
+                }
+
+                scalar = other;
+                scaleOp = sc.OpType;
+                scaleNode = at;
+                at = Sole(sc.Outputs[0]);
+                if (at < 0)
+                {
+                    continue;
+                }
+            }
+
+            if (nodes[at] is not { OpType: "Softmax" } softmax || !Default(softmax) || softmax.Outputs.Count != 1)
+            {
+                continue;
+            }
+
+            int second = Sole(softmax.Outputs[0]);
+            if (second < 0 || nodes[second] is not { OpType: "MatMul" } mm2 || !Default(mm2) || mm2.Inputs.Count != 2
+                || mm2.Inputs[0] != softmax.Outputs[0] || mm2.Inputs[1] == softmax.Outputs[0])
+            {
+                continue;
+            }
+
+            var fused = new OnnxNode { Name = mm2.Name + "/MatMulSoftmax", OpType = "MatMulSoftmax", Domain = Operators.FusedDomain };
+            fused.Inputs.AddRange([mm.Inputs[0], mm.Inputs[1], mm2.Inputs[1]]);
+            if (scalar is not null)
+            {
+                fused.Inputs.Add(scalar);
+                fused.Attributes[Operators.FusedScaleOp] = new OnnxAttribute { Name = Operators.FusedScaleOp, S = scaleOp };
+            }
+
+            fused.Attributes["axis"] = new OnnxAttribute { Name = "axis", I = softmax.Int("axis", -1) };
+            fused.Outputs.Add(mm2.Outputs[0]);
+            removed[i] = true;
+            if (scaleNode >= 0)
+            {
+                removed[scaleNode] = true;
+            }
+
+            removed[at] = true;
+            removed[second] = true;
+            replacement[second] = fused;
         }
 
         var result = new List<OnnxNode>(nodes.Count);

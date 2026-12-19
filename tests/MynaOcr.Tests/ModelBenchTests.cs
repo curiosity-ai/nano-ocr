@@ -9,7 +9,9 @@ namespace MynaOcr.Tests;
 /// <c>tools/reference/bench_models.py</c> chose (tests/fixtures/bench/runs.json), warm, best and median of
 /// <c>MYNA_BENCH_RUNS</c> (default 7), on <c>MYNA_BENCH_THREADS</c> threads (default 1), and prints them beside
 /// onnxruntime's figures from the same script (<c>ort_t&lt;threads&gt;.json</c>). With <c>MYNA_BENCH_PROFILE=1</c> it adds
-/// each model's slowest operators. Skipped otherwise.
+/// each model's slowest operators. With <c>MYNA_BENCH_CLOCK=thread</c> (one thread only) the figures are the calling
+/// thread's CPU time instead of wall time: on a shared host that excludes the time the thread was descheduled, which
+/// is most of the noise between runs. Skipped otherwise.
 /// </summary>
 public class ModelBenchTests
 {
@@ -42,11 +44,13 @@ public class ModelBenchTests
             var feeds = rec.Where(kv => kv.Key.StartsWith("in.")).ToDictionary(kv => kv.Key[3..], kv => kv.Value);
             for (int w = 0; w < 3; w++) Release(session.Run(feeds));
             var times = new List<double>();
+            bool threadClock = Environment.GetEnvironmentVariable("MYNA_BENCH_CLOCK") == "thread" && threads == 1;
             for (int i = 0; i < n; i++)
             {
                 long start = Stopwatch.GetTimestamp();
+                double cpu0 = threadClock ? ThreadCpuMs() : 0;
                 Tensor[] outs = session.Run(feeds);
-                times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                times.Add(threadClock ? ThreadCpuMs() - cpu0 : Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 Release(outs);
             }
 
@@ -76,6 +80,23 @@ public class ModelBenchTests
         string report = string.Join("\n", lines);
         File.WriteAllText(Environment.GetEnvironmentVariable("MYNA_BENCH_OUT") ?? Path.Combine(Path.GetTempPath(), "myna_bench.txt"), report);
         TestContext.Current.TestOutputHelper?.WriteLine(report);
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct Timespec
+    {
+        public long Sec;
+        public long Nsec;
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "clock_gettime")]
+    private static extern int ClockGetTime(int clock, out Timespec ts);
+
+    /// <summary>CPU time of the calling thread (CLOCK_THREAD_CPUTIME_ID), in milliseconds.</summary>
+    private static double ThreadCpuMs()
+    {
+        ClockGetTime(3, out Timespec ts);
+        return (ts.Sec * 1e3) + (ts.Nsec / 1e6);
     }
 
     private static void Release(Tensor[] tensors)
