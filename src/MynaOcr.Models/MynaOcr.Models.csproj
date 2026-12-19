@@ -31,6 +31,11 @@
     <None Include="$(MynaModelsDir)/LICENSE;$(MynaModelsDir)/NOTICE;$(MynaModelsDir)/DATA.md" Condition="Exists('$(MynaModelsDir)/LICENSE')"
           Pack="true" PackagePath="models/" Visible="false" />
     <None Include="buildTransitive/MynaOCR.Models.targets" Pack="true" PackagePath="buildTransitive/" />
+    <!-- PaddleOCR's SLANet_plus (Apache-2.0), converted to ONNX (SlaNet/README.md): the table-structure model behind
+         MynaOcrOptions.SlaNet. Committed, unlike the model folder, because it is not in the released folder. -->
+    <EmbeddedResource Include="SlaNet/slanet_plus.onnx" LogicalName="MynaOcr.Models/slanet_plus.onnx" WithCulture="false" />
+    <None Include="SlaNet/LICENSE" Pack="true" PackagePath="models/slanet/" Visible="false" />
+    <None Include="SlaNet/README.md" Pack="true" PackagePath="models/slanet/" Visible="false" />
   </ItemGroup>
 
   <Target Name="MynaModelsCheck" BeforeTargets="GenerateNuspec">

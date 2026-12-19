@@ -82,6 +82,15 @@ public sealed class InferenceSession
                     return branch;
                 });
             }
+            else if (_nodes[i].OpType == "Loop" && _nodes[i].Domain is "" or "ai.onnx")
+            {
+                _nodes[i] = ControlFlow.BindLoop(_nodes[i], g =>
+                {
+                    var body = new InferenceSession(model, g, _constants);
+                    _branches.Add(body);
+                    return body;
+                });
+            }
         }
 
         _kernels = new Operators.Kernel[_nodes.Count];

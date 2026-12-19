@@ -48,7 +48,8 @@ public static class ModelLocator
         Assembly? asm = ModelsAssemblyOrNull();
         if (asm is null) return null;
         string[] names = [.. asm.GetManifestResourceNames().Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
-        if (names.Length == 0)
+        // slanet_plus.onnx is embedded whatever the build had; the model folder is there when det.onnx is
+        if (!names.Contains(ResourcePrefix + "det.onnx", StringComparer.Ordinal))
             throw new InvalidOperationException($"{ModelsAssembly} holds no models (it was built without a model folder): set " +
                                                 "MynaOcrOptions.ModelDir / --models; `myna-ocr download --models DIR` fetches the released folder");
 
@@ -103,6 +104,11 @@ public static class ModelLocator
 
         return File.Exists(done) ? target : throw new IOException($"could not extract the embedded models to {target}");
     }
+
+    /// <summary>One file of the <c>MynaOCR.Models</c> package as a stream (null when the package or the file is not
+    /// there); the caller disposes it.</summary>
+    public static Stream? EmbeddedStream(string file) =>
+        ModelsAssemblyOrNull()?.GetManifestResourceStream(ResourcePrefix + file);
 
     private static string DefaultCache()
     {
