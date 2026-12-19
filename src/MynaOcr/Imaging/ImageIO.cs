@@ -41,6 +41,12 @@ public static class ImageIO
         }
 
         var pages = new List<GrayImage>();
+        if (JpegDecoder.IsJpeg(bytes) && JpegDecoder.DecodeGray(bytes) is { } jpeg)
+        {
+            pages.Add(jpeg);   // libjpeg's own grayscale output, as OpenCV asks for it
+            return pages;
+        }
+
         using var data = SKData.CreateCopy(bytes);
         using SKCodec? codec = SKCodec.Create(data);
         if (codec is null)

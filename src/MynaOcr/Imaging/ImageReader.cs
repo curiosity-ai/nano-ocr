@@ -9,8 +9,7 @@ namespace MynaOcr.Imaging;
 /// </summary>
 /// <remarks>
 /// Gray decoding is <see cref="ImageIO"/> (what <c>cv2.imread(IMREAD_GRAYSCALE)</c> gives for PNG — libpng's
-/// rgb_to_gray — and TIFF; JPEG colour images go through SkiaSharp and OpenCV's 14-bit weights, which is not
-/// libjpeg's direct grayscale output, so a colour JPEG can differ by a level). Formats OpenCV does not read (GIF, ICO)
+/// rgb_to_gray — TIFF, and JPEG through <see cref="JpegDecoder"/>, libjpeg's own grayscale output). Formats OpenCV does not read (GIF, ICO)
 /// take Pillow's <c>convert("L")</c> weights. Transparent PNGs are decoded by <see cref="PngDecoder"/> and composited
 /// with <c>_over_white</c>'s float32 arithmetic, including the wheel's IPP <c>cvtColor(BGR2GRAY)</c> on float32.
 /// </remarks>

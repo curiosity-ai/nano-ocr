@@ -312,6 +312,13 @@ public class ImagingParityTests
             n++;
         }
 
+        // synthetic JPEGs (dump_imaging.py): sampling factors, progressive, restart intervals, gray, odd sizes, EXIF orientation
+        foreach (var (name, a) in Cases("jpeg_"))
+        {
+            errors.Add(DiffBytes(name, a["read"], ImageReader.ReadImage(Path.Combine(dir, name + ".jpg"))) ?? "");
+            n++;
+        }
+
         Report([.. errors.Where(e => e.Length > 0)], n);
     }
 }

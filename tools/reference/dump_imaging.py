@@ -181,6 +181,41 @@ def main():
     cs = [(850.0, 1100.0), (620.5, 877.0), (1.5, 0.5)]
     save("rotmat", angles=np.array(angs), centres=np.array(cs),
          M=np.array([[cv2.getRotationMatrix2D(c, a_, 1.0) for c in cs] for a_ in angs]))
+    # ---- JPEG read as gray: libjpeg's luminance plane (no colour conversion), islow IDCT, EXIF orientation.
+    # Saturated colour strokes on a tinted background, where RGB -> gray would differ from the Y plane by many levels.
+    jr = np.random.default_rng(20261219)
+    def jpeg_page(h, w):
+        im = np.zeros((h, w, 3), np.uint8)
+        im[:] = jr.integers(150, 256, 3, dtype=np.uint8)
+        for _ in range(max(1, h * w // 400)):
+            y, x = int(jr.integers(0, h)), int(jr.integers(0, w))
+            c = tuple(int(v) for v in jr.choice([0, 255], 3))
+            cv2.line(im, (x, y), (x + int(jr.integers(-12, 13)), y + int(jr.integers(-3, 4))), c, int(jr.integers(1, 3)))
+        return im
+    jpegs = {}
+    base = jpeg_page(61, 83)
+    for q in (50, 90, 100):
+        jpegs[f"cv_q{q}"] = (base, [cv2.IMWRITE_JPEG_QUALITY, q])
+    for sf in ("411", "420", "422", "440", "444"):
+        jpegs[f"cv_sf{sf}"] = (base, [cv2.IMWRITE_JPEG_SAMPLING_FACTOR, getattr(cv2, f"IMWRITE_JPEG_SAMPLING_FACTOR_{sf}")])
+    jpegs["cv_progressive"] = (base, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1, cv2.IMWRITE_JPEG_QUALITY, 85])
+    jpegs["cv_restart"] = (base, [cv2.IMWRITE_JPEG_RST_INTERVAL, 3])
+    jpegs["cv_progressive_restart"] = (base, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1, cv2.IMWRITE_JPEG_RST_INTERVAL, 2])
+    jpegs["cv_gray"] = (cv2.cvtColor(base, cv2.COLOR_BGR2GRAY), [cv2.IMWRITE_JPEG_QUALITY, 80])
+    for (h, w) in ((1, 1), (9, 17), (16, 16), (33, 65)):
+        jpegs[f"cv_size{h}x{w}"] = (jpeg_page(h, w), [cv2.IMWRITE_JPEG_QUALITY, 95])
+    for n, (im, params) in jpegs.items():
+        ok, buf = cv2.imencode(".jpg", im, params)
+        open(os.path.join(out, f"jpeg_{n}.jpg"), "wb").write(buf.tobytes())
+    rgb = Image.fromarray(base[..., ::-1].copy())
+    rgb.save(os.path.join(out, "jpeg_pil_progressive420.jpg"), quality=70, progressive=True, subsampling=2)
+    rgb.save(os.path.join(out, "jpeg_pil_optimize444.jpg"), quality=92, optimize=True, subsampling=0)
+    for o in (2, 3, 5, 6, 8):
+        ex = Image.Exif(); ex[0x0112] = o
+        rgb.save(os.path.join(out, f"jpeg_pil_exif{o}.jpg"), quality=88, exif=ex.tobytes())
+    for f in sorted(os.listdir(out)):
+        if f.startswith("jpeg_") and f.endswith(".jpg"):
+            save(f[:-4], read=P.read_image(os.path.join(out, f)))
     print("imaging fixtures:", len(os.listdir(out)))
 
 
