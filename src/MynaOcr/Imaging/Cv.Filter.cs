@@ -166,14 +166,25 @@ public static partial class Cv
             if (y > 0)
             {
                 int add = yi[y + kh - 1] * w, sub = yi[y - 1] * w;
-                for (int x = 0; x < w; x++)
-                {
-                    sum[x] += rows[add + x] - rows[sub + x];
-                }
+                // sum += rows[add] - rows[sub] (integer, so the order does not matter)
+                System.Numerics.Tensors.TensorPrimitives.Add(sum, rows.AsSpan(add, w), sum);
+                System.Numerics.Tensors.TensorPrimitives.Subtract(sum, rows.AsSpan(sub, w), sum);
             }
 
             int o = y * w;
-            for (int x = 0; x < vecEnd; x++)
+            int x0 = 0;
+            if (System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated)
+            {
+                var vs = System.Runtime.Intrinsics.Vector256.Create(fscale);
+                for (; x0 + 8 <= vecEnd; x0 += 8)
+                {
+                    var v = System.Runtime.Intrinsics.Vector256.ConvertToSingle(System.Runtime.Intrinsics.Vector256.Create(sum.AsSpan(x0, 8))) * vs;
+                    var r = System.Runtime.Intrinsics.Vector256.ConvertToInt32(System.Runtime.Intrinsics.Vector256.Round(v));
+                    for (int j = 0; j < 8; j++) d[o + x0 + j] = SaturateU8(r[j]);
+                }
+            }
+
+            for (int x = x0; x < vecEnd; x++)
             {
                 d[o + x] = SaturateU8(RoundHalfEven(sum[x] * fscale));
             }

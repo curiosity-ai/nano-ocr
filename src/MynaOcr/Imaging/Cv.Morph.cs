@@ -51,37 +51,70 @@ public static partial class Cv
         }
 
         byte neutral = dilate ? (byte)0 : (byte)255;
-        var tmp = new GrayImage(w, h);
-        int n = Math.Max(w, h);
-        var line = new byte[n + kw + kh];
-        var outLine = new byte[n];
-        var g = new byte[n + kw + kh];
-        var hb = new byte[n + kw + kh];
-
-        // Rows: window [x − ax, x − ax + kw).
-        for (int y = 0; y < h; y++)
+        GrayImage tmp;
+        if (kw == 1)
         {
-            Filter1D(src.Pixels.AsSpan(y * w, w), tmp.Pixels.AsSpan(y * w, w), kw, ax, dilate, neutral, line, g, hb);
+            tmp = src;
+        }
+        else
+        {
+            tmp = new GrayImage(w, h);
+            int n = w;
+            var line = new byte[n + kw];
+            var g = new byte[n + kw];
+            var hb = new byte[n + kw];
+
+            // Rows: window [x − ax, x − ax + kw).
+            for (int y = 0; y < h; y++)
+            {
+                Filter1D(src.Pixels.AsSpan(y * w, w), tmp.Pixels.AsSpan(y * w, w), kw, ax, dilate, neutral, line, g, hb);
+            }
+        }
+
+        return kh == 1 ? (ReferenceEquals(tmp, src) ? src.Clone() : tmp) : FilterColumns(tmp, kh, ay, dilate, neutral);
+    }
+
+    /// <summary>
+    /// The column pass of <see cref="Morph"/>: the same van Herk / Gil-Werman running extremum as <see cref="Filter1D"/>,
+    /// over whole rows at a time (vector min / max), window <c>[y − a, y − a + k)</c>, rows outside reading
+    /// <paramref name="neutral"/>.
+    /// </summary>
+    private static GrayImage FilterColumns(GrayImage src, int k, int a, bool max, byte neutral)
+    {
+        int w = src.Width, h = src.Height;
+        int len = h + k - 1;
+        var g = new byte[(long)len * w];
+        var hb = new byte[(long)len * w];
+        ReadOnlySpan<byte> Row(int p) => p - a >= 0 && p - a < h ? src.Pixels.AsSpan((p - a) * w, w) : default;
+        var neutralRow = new byte[w];
+        neutralRow.AsSpan().Fill(neutral);
+        for (int p = 0; p < len; p++)
+        {
+            ReadOnlySpan<byte> r = Row(p);
+            if (r.IsEmpty) r = neutralRow;
+            Span<byte> d = g.AsSpan(p * w, w);
+            if (p % k == 0) r.CopyTo(d);
+            else Combine(g.AsSpan((p - 1) * w, w), r, d, max);
+        }
+
+        for (int p = len - 1; p >= 0; p--)
+        {
+            ReadOnlySpan<byte> r = Row(p);
+            if (r.IsEmpty) r = neutralRow;
+            Span<byte> d = hb.AsSpan(p * w, w);
+            if (p % k == k - 1 || p == len - 1) r.CopyTo(d);
+            else Combine(hb.AsSpan((p + 1) * w, w), r, d, max);
         }
 
         var dst = new GrayImage(w, h);
-        var col = new byte[h];
-        var colOut = new byte[h];
-        for (int x = 0; x < w; x++)
-        {
-            for (int y = 0; y < h; y++)
-            {
-                col[y] = tmp.Pixels[(y * w) + x];
-            }
-
-            Filter1D(col, colOut, kh, ay, dilate, neutral, line, g, hb);
-            for (int y = 0; y < h; y++)
-            {
-                dst.Pixels[(y * w) + x] = colOut[y];
-            }
-        }
-
+        for (int y = 0; y < h; y++) Combine(hb.AsSpan(y * w, w), g.AsSpan((y + k - 1) * w, w), dst.Pixels.AsSpan(y * w, w), max);
         return dst;
+    }
+
+    private static void Combine(ReadOnlySpan<byte> x, ReadOnlySpan<byte> y, Span<byte> d, bool max)
+    {
+        if (max) System.Numerics.Tensors.TensorPrimitives.Max(x, y, d);
+        else System.Numerics.Tensors.TensorPrimitives.Min(x, y, d);
     }
 
     /// <summary>
@@ -106,14 +139,15 @@ public static partial class Cv
 
         line.AsSpan(0, len).Fill(neutral);
         src.CopyTo(line.AsSpan(a, n));
-        for (int i = 0; i < len; i++)
+        for (int b0 = 0; b0 < len; b0 += k)
         {
-            g[i] = i % k == 0 ? line[i] : Pick(g[i - 1], line[i], max);
-        }
-
-        for (int i = len - 1; i >= 0; i--)
-        {
-            hb[i] = (i % k == k - 1) || i == len - 1 ? line[i] : Pick(hb[i + 1], line[i], max);
+            int b1 = Math.Min(len, b0 + k);
+            byte acc = line[b0];
+            g[b0] = acc;
+            for (int i = b0 + 1; i < b1; i++) g[i] = acc = Pick(acc, line[i], max);
+            acc = line[b1 - 1];
+            hb[b1 - 1] = acc;
+            for (int i = b1 - 2; i >= b0; i--) hb[i] = acc = Pick(acc, line[i], max);
         }
 
         // Window [i, i + k) of the padded line: suffix of i's block, prefix of the next block's part.

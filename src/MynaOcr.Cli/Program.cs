@@ -67,6 +67,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
     private static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "download") return Download(args[1..]);
+        if (args.Length > 0 && args[0] == "bench") return Bench(args[1..]);
         var a = new Options();
         for (int i = 0; i < args.Length; i++)
         {
@@ -195,6 +196,53 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
 
         List<GrayImage> frames = ImageReader.TiffFrames(path) ?? [ImageReader.ReadImage(path)];
         foreach (GrayImage g in n > 0 ? frames.Take(n) : frames) yield return g;
+    }
+
+    // ----------------------------------------------------------------- bench
+
+    /// <summary>
+    /// <c>myna-ocr bench FILES --models DIR [--threads N] [--runs R]</c>: one untimed pass over the files (JIT, pools),
+    /// then R timed passes; per file the best wall time, and the stage timings (page.timings) summed over the last pass.
+    /// </summary>
+    private static int Bench(string[] args)
+    {
+        string? models = null;
+        int threads = 1, runs = 3;
+        var files = new List<string>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--models": models = args[++i]; break;
+                case "--threads": threads = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--runs": runs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                default: files.Add(args[i]); break;
+            }
+        }
+
+        if (models is null || files.Count == 0) return Error("bench: FILES and --models are required");
+        var conv = new Converter(models, threads);
+        foreach (string f in files) foreach (var _ in conv.Convert(f)) { }
+        var best = files.ToDictionary(f => f, _ => double.MaxValue);
+        var stages = new SortedDictionary<string, double>(StringComparer.Ordinal);
+        for (int r = 0; r < runs; r++)
+        {
+            foreach (string f in files)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                List<Page> pages = [.. conv.Convert(f).Select(p => p.Page)];
+                best[f] = Math.Min(best[f], Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
+                if (r == runs - 1)
+                    foreach (Page p in pages)
+                        foreach (var (k, v) in p.Timings)
+                            if (k.EndsWith("_ms", StringComparison.Ordinal)) stages[k] = stages.GetValueOrDefault(k) + v;
+            }
+        }
+
+        foreach (string f in files) Console.WriteLine($"{Path.GetFileName(f)}\t{best[f]:F0}");
+        Console.WriteLine($"TOTAL\t{best.Values.Sum():F0}");
+        Console.WriteLine("stages(last run, ms): " + string.Join(", ", stages.Select(kv => $"{kv.Key}: {kv.Value:F0}")));
+        return 0;
     }
 
     // ----------------------------------------------------------------- download
