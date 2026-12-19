@@ -15,6 +15,7 @@ internal static partial class Operators
         Tensor? residual = x.Count > 3 ? x[3] : null;
         Tensor? gate = x.Count > 4 ? x[4] : null;
         Tensor? mask = x.Count > 5 ? x[5] : null;
+        Tensor? scale = x.Count > 6 ? x[6] : null;
         string act = node.Str(FusedActivation, "");
         if (input.Rank == 3)
         {
@@ -110,7 +111,7 @@ internal static partial class Operators
             input = gated;
         }
 
-        var epilogue = new Epilogue(fuseResidual ? residual!.FloatArray : null, activation, fuseMask ? mask!.FloatArray : null, m, oh * ow);
+        var epilogue = new Epilogue(fuseResidual ? residual!.FloatArray : null, activation, fuseMask ? mask!.FloatArray : null, m, oh * ow, scale?.FloatArray);
         if (c == 1 && m > 1 && UsesDirectConv(p))
         {
             DirectConv(input.FloatArray, weight.FloatArray, b, output.FloatArray, n, p, epilogue);
@@ -163,7 +164,8 @@ internal static partial class Operators
     /// activation after it: <c>HardSwish</c>, <c>Relu</c> or <c>Sigmoid</c>. Inputs past the
     /// bias are absorbed element-wise nodes: [3] a residual from an <c>Add</c>, added before the
     /// activation; [4] a gate <c>[N, C, 1]</c> from a <c>Mul</c> on the input; [5] a mask
-    /// <c>[N, 1, T]</c> from a <c>Mul</c> on the output, applied last.
+    /// <c>[N, 1, T]</c> from a <c>Mul</c> on the output, applied last; [6] a constant per-channel
+    /// scale <c>[M, 1(, 1)]</c> from a <c>Mul</c> right after the convolution, applied first.
     /// </summary>
     internal const string FusedActivation = "nanoocr.activation";
 
@@ -183,13 +185,19 @@ internal static partial class Operators
     /// stretch is still in cache: add the residual, then apply the activation — the same
     /// operations, in the same order, as the <c>Add</c> and activation nodes it replaced.
     /// </summary>
-    internal readonly record struct Epilogue(float[]? Residual, Activation Act, float[]? Mask = null, int Channels = 0, int Pixels = 0)
+    internal readonly record struct Epilogue(float[]? Residual, Activation Act, float[]? Mask = null, int Channels = 0, int Pixels = 0, float[]? Scale = null)
     {
-        public bool IsEmpty => Residual is null && Act == Activation.None && Mask is null;
+        public bool IsEmpty => Residual is null && Act == Activation.None && Mask is null && Scale is null;
 
         /// <summary>Applies the epilogue to <paramref name="dst"/>, which starts at <paramref name="offset"/> of the output.</summary>
         public void Apply(Span<float> dst, int offset)
         {
+            if (Scale is not null)
+            {
+                // A stretch never crosses an output row, so it is one channel's.
+                TensorPrimitives.Multiply(dst, Scale[offset / Pixels % Channels], dst);
+            }
+
             if (Residual is not null)
             {
                 TensorPrimitives.Add(dst, Residual.AsSpan(offset, dst.Length), dst);
@@ -333,19 +341,21 @@ internal static partial class Operators
         int t = p.H * p.W, c = p.C, m = p.M, cols = n * t;
         if (Gemm.Wide)
         {
-            // The product reads the items in place and writes them in place. Bias, residual,
-            // HardSwish and mask are applied to each finished strip inside the product; a ReLU or
-            // sigmoid epilogue (the small squeeze-excite convolutions) runs as a pass afterwards.
-            // Either way: Σ, + bias, + residual, activation, × mask, each rounded once.
-            bool inStrip = epilogue.Act is Activation.None or Activation.HardSwish;
+            // The product reads the items in place and writes them in place. Bias, channel scale,
+            // residual, HardSwish or ReLU and mask are applied to each finished strip inside the
+            // product; a sigmoid epilogue (the small squeeze-excite convolutions) runs as a pass
+            // afterwards. Either way: Σ, + bias, × scale, + residual, activation, × mask, each
+            // rounded once.
+            bool inStrip = epilogue.Act is Activation.None or Activation.HardSwish or Activation.Relu;
             unsafe
             {
                 fixed (float* pb = bias)
                 fixed (float* pr = epilogue.Residual)
                 fixed (float* pm = epilogue.Mask)
+                fixed (float* ps = epilogue.Scale)
                 {
                     var strip = inStrip
-                        ? new Gemm.StripEpilogue((nint)pb, (nint)pr, epilogue.Act == Activation.HardSwish, (nint)pm)
+                        ? new Gemm.StripEpilogue((nint)pb, (nint)pr, epilogue.Act == Activation.HardSwish, (nint)pm, (nint)ps, epilogue.Act == Activation.Relu)
                         : new Gemm.StripEpilogue((nint)pb, 0, false, 0);
                     Gemm.MultiplyBatched(m, t, n, c, weight, c, input, (long)c * t, output, (long)m * t, rowScale: gate is null ? default : gate.AsSpan(0, n * c), epilogue: strip);
                 }

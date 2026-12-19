@@ -100,7 +100,7 @@ public sealed class InferenceSession
         }
 
         _graphOutputs = new HashSet<string>(_graph.Outputs.Select(o => o.Name), StringComparer.Ordinal);
-        _fusedNodes = FuseMatMulBias(FuseGatherExpanded(FuseSoftmaxPeak(Fuse(_nodes, _graphOutputs), _graphOutputs, _constants), _graphOutputs), _graphOutputs, _constants);
+        _fusedNodes = FuseMatMulBias(FuseGatherExpanded(FuseSoftmaxPeak(Fuse(_nodes, _graphOutputs, _constants), _graphOutputs, _constants), _graphOutputs), _graphOutputs, _constants);
         _fusedKernels = _fusedNodes.Select(n => Operators.Resolve(n)!).ToArray();
         _plan = new Lazy<Plan>(() => BuildPlan(_nodes));
         _fusedPlan = new Lazy<Plan>(() => BuildPlan(_fusedNodes));
@@ -398,7 +398,7 @@ public sealed class InferenceSession
     /// identical, minus a full write and re-read of every intermediate tensor. The fused node takes
     /// the place of the last node it absorbed, where the residual is known to exist.
     /// </summary>
-    private static List<OnnxNode> Fuse(List<OnnxNode> nodes, HashSet<string> graphOutputs)
+    private static List<OnnxNode> Fuse(List<OnnxNode> nodes, HashSet<string> graphOutputs, Dictionary<string, Tensor> constants)
     {
         var readers = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         for (int i = 0; i < nodes.Count; i++)
@@ -446,7 +446,7 @@ public sealed class InferenceSession
 
             string value = conv.Outputs[0];
             int at = i;
-            string? residual = null, gate = null, mask = null, input = conv.Inputs[0];
+            string? residual = null, gate = null, mask = null, scale = null, input = conv.Inputs[0];
             string act = "";
 
             // Input side: Mul(x, sigmoid(...)) read only by this convolution — a squeeze-excite
@@ -462,10 +462,23 @@ public sealed class InferenceSession
                     removed[gi] = true;
                 }
             }
-            if (SoleReader(value, out int j) && !removed[j] && nodes[j].OpType == "Add" && Default(nodes[j]) && nodes[j].Inputs.Count == 2
+            // Mul(y, s) with a constant s of one value per output channel ([M, 1, 1], the scale of a bias-free
+            // convolution): applied to each finished stretch before anything else that follows.
+            if (SoleReader(value, out int j) && !removed[j] && nodes[j].OpType == "Mul" && Default(nodes[j]) && nodes[j].Inputs.Count == 2
+                && nodes[j].Inputs[0] != nodes[j].Inputs[1] && constants.TryGetValue(nodes[j].Inputs[0] == value ? nodes[j].Inputs[1] : nodes[j].Inputs[0], out Tensor? sc)
+                && IsChannelScale(sc, constants.TryGetValue(conv.Inputs[1], out Tensor? w) ? w : null))
+            {
+                scale = nodes[j].Inputs[0] == value ? nodes[j].Inputs[1] : nodes[j].Inputs[0];
+                removed[at] = at != i || removed[at];
+                value = nodes[j].Outputs[0];
+                at = j;
+            }
+
+            if (SoleReader(value, out j) && !removed[j] && nodes[j].OpType == "Add" && Default(nodes[j]) && nodes[j].Inputs.Count == 2
                 && nodes[j].Inputs[0] != nodes[j].Inputs[1])
             {
                 residual = nodes[j].Inputs[0] == value ? nodes[j].Inputs[1] : nodes[j].Inputs[0];
+                removed[at] = at != i || removed[at];
                 value = nodes[j].Outputs[0];
                 at = j;
             }
@@ -473,6 +486,7 @@ public sealed class InferenceSession
             if (SoleReader(value, out j) && !removed[j] && nodes[j].OpType is "HardSwish" or "Relu" or "Sigmoid" && Default(nodes[j]))
             {
                 act = nodes[j].OpType;
+                removed[at] = at != i || removed[at];
                 value = nodes[j].Outputs[0];
                 at = j;
             }
@@ -495,7 +509,7 @@ public sealed class InferenceSession
             var fused = new OnnxNode { Name = conv.Name, OpType = "Conv", Domain = conv.Domain };
             fused.Inputs.Add(input);
             fused.Inputs.AddRange(conv.Inputs.Skip(1));
-            string?[] extra = [residual, gate, mask];
+            string?[] extra = [residual, gate, mask, scale];
             int last = Array.FindLastIndex(extra, e => e is not null);
             if (last >= 0)
             {
@@ -545,6 +559,32 @@ public sealed class InferenceSession
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// A constant that multiplies each output channel of a convolution with weights <paramref name="weight"/> by one
+    /// value: as many elements as output channels, on the channel axis once broadcast against the output
+    /// (<c>[M, 1, 1]</c> for a 2-D convolution, <c>[M, 1]</c> for a 1-D one, leading ones allowed).
+    /// </summary>
+    private static bool IsChannelScale(Tensor s, Tensor? weight)
+    {
+        if (weight is null || s.Type != ElementType.Float || s.Length != weight.Shape[0] || s.Rank > weight.Rank)
+        {
+            return false;
+        }
+
+        // Right-aligned against the output [N, M, spatial...]: the spatial axes (weight rank - 2) must be 1.
+        int spatial = weight.Rank - 2;
+        for (int d = 0; d < s.Rank; d++)
+        {
+            int fromEnd = s.Rank - 1 - d;
+            if (fromEnd < spatial ? s.Shape[d] != 1 : fromEnd == spatial ? s.Shape[d] != weight.Shape[0] : s.Shape[d] != 1)
+            {
+                return false;
+            }
+        }
+
+        return s.Rank > spatial;
     }
 
     /// <summary>
