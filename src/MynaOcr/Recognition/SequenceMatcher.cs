@@ -9,7 +9,7 @@ internal sealed class SequenceMatcher
     private readonly IReadOnlyList<string> _a, _b;
     private readonly Dictionary<string, List<int>> _b2j = new(StringComparer.Ordinal);
 
-    public SequenceMatcher(IReadOnlyList<string> a, IReadOnlyList<string> b)
+    public SequenceMatcher(IReadOnlyList<string> a, IReadOnlyList<string> b, bool autojunk = false)
     {
         _a = a;
         _b = b;
@@ -17,6 +17,13 @@ internal sealed class SequenceMatcher
         {
             if (!_b2j.TryGetValue(b[i], out var l)) _b2j[b[i]] = l = [];
             l.Add(i);
+        }
+
+        // autojunk: with 200+ elements in b, elements more frequent than 1% (+1) are "popular" and dropped from b2j
+        if (autojunk && b.Count >= 200)
+        {
+            int ntest = b.Count / 100 + 1;
+            foreach (string k in _b2j.Where(kv => kv.Value.Count > ntest).Select(kv => kv.Key).ToList()) _b2j.Remove(k);
         }
     }
 

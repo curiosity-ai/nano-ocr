@@ -85,7 +85,7 @@ public static partial class BlockRules
     private static partial Regex SaluteRe();
 
     [GeneratedRegex(@"^(\(\s*(\d+[a-z]?(\.\d+)*\.?|[A-Za-z]|[IVXivx]+|[A-Z]?\d+(\.\d+)*)\s*\)|\[\s*\d+(\.\d+)*\s*\]|\d+(\.\d+)*\.)$", O)]
-    private static partial Regex EqLabelRe();
+    internal static partial Regex EqLabelRe();
 
     [GeneratedRegex(@"^\s*(table|tab\.|tbl\.|figure|fig\.|source|note|notes|\*|表|图|圖)", OI)]
     private static partial Regex CaptionStartRe();

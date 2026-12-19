@@ -15,6 +15,7 @@ internal sealed class ReplayModels : ModelProvider
 {
     private readonly string _dir;
     private readonly Dictionary<string, Queue<string>> _runs = [];
+    private readonly Dictionary<string, List<string>> _inputs = [];
     private readonly string _modelDir;
 
     /// <param name="document">The document's name under tests/fixtures/trace (e.g. "page_two_column").</param>
@@ -30,6 +31,8 @@ internal sealed class ReplayModels : ModelProvider
             string model = e.GetProperty("model").GetString()!;
             if (!_runs.TryGetValue(model, out var q)) _runs[model] = q = new();
             q.Enqueue(e.GetProperty("file").GetString()!);
+            if (!_inputs.ContainsKey(model) && e.TryGetProperty("inputs", out JsonElement ins))
+                _inputs[model] = [.. ins.EnumerateObject().Select(p => p.Name[3..])];
         }
     }
 
@@ -63,7 +66,8 @@ internal sealed class ReplayModels : ModelProvider
     {
         private int _n;
         public string Name => model;
-        public IReadOnlyList<string> InputNames => throw new NotSupportedException("replayed model: input names come from the recording");
+        public IReadOnlyList<string> InputNames => owner._inputs.TryGetValue(model, out var l) ? l
+            : throw new NotSupportedException($"replayed model {model}: never run, so its input names are not recorded");
         public IReadOnlyList<string> OutputNames => throw new NotSupportedException("replayed model: ask for outputs by name");
 
         public Tensor[] Run(IReadOnlyList<string>? outputs, IReadOnlyDictionary<string, Tensor> feeds)
