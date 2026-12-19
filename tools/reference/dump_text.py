@@ -14,7 +14,7 @@ Per page:
   vocab.json            (per run) every lexicon query the helpers made and its answer
 
 Strings are written as lists of code points (Python strings may hold lone surrogates). Floats are exact (repr).
-Run from dotnet/:  /home/user/pyref/bin/python tools/reference/dump_text.py [--out DIR] [--models DIR]
+Run from the repository root:  /home/user/pyref/bin/python tools/reference/dump_text.py [--out DIR] [--models DIR]
 """
 import argparse
 import json

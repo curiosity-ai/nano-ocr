@@ -1,0 +1,50 @@
+NanoOCR
+Copyright (c) 2026 Curiosity GmbH
+
+This repository's root (everything outside pico/) is NanoOCR, licensed under the Apache License 2.0
+(LICENSE): the code and every model it ships. pico/ is PicoOCR, with its own LICENSE and NOTICE terms
+(pico/LICENSE for its code, pico/MODEL_LICENSE for its model weights); nothing below applies to it.
+
+======================================================================
+Myna OCR (the pipeline NanoOCR ports)
+======================================================================
+
+NanoOCR is a C# port of Myna OCR (https://github.com/BevinV/myna-ocr), copyright the Myna OCR
+authors, licensed under the Apache License 2.0. The Python pipeline is the specification the port
+follows; the C# port was first developed in https://github.com/theolivenbaum/myna-ocr (dotnet/).
+
+======================================================================
+Myna OCR model weights (src/NanoOcr.Models/Models)
+======================================================================
+
+The released Myna OCR model folder (https://huggingface.co/greasebird/myna-ocr, revision
+cb972d4a26b23913321752586b580e673c678feb), copyright the Myna OCR authors, licensed under the
+Apache License 2.0, committed and shipped unchanged in the NanoOCR.Models package together with its
+own LICENSE, NOTICE (third-party code, fonts and training-data notices) and DATA.md.
+
+======================================================================
+SLANet_plus (src/NanoOcr.Models/SlaNet)
+======================================================================
+
+PaddleOCR's SLANet_plus table-structure model (https://huggingface.co/PaddlePaddle/SLANet_plus),
+copyright PaddlePaddle Authors, licensed under the Apache License 2.0, converted to ONNX with its
+weights unchanged (src/NanoOcr.Models/SlaNet/README.md, LICENSE).
+
+======================================================================
+The page-type model (src/NanoOcr/Routing/Assets/pagetype.onnx)
+======================================================================
+
+NanoOCR's own page-type classifier, MobileNetV3-Small (timm's mobilenetv3_small_100.lamb_in1k,
+Apache-2.0) fine-tuned for this repository on permissively licensed pages, released under the
+Apache License 2.0. Its training sources and their licences are listed in
+pico/tools/pagetype/README.md.
+
+======================================================================
+Code carried over from PicoOCR (pico/, formerly NanoOCR)
+======================================================================
+
+Parts of NanoOCR were ported from the C# port of Indra OCR that is now PicoOCR (pico/, code under the
+Apache License 2.0; Indra OCR's code is Apache-2.0 too): the OpenCV-exact image operations, the ONNX
+interpreter's design and kernels, the PaddleOCR-style markdown writer (itself following PaddleX's
+MarkdownConverter, Apache-2.0), the page classifier and router. None of PicoOCR's Indra model weights
+(OpenRAIL-M) are part of NanoOCR.

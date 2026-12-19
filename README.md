@@ -1,26 +1,42 @@
-# NanoOCR (.NET)
+# NanoOCR
 
-A pure C# (.NET 11) port of the Myna OCR pipeline (`myna_ocr/`, Python package 1.0.0): PDFs (text layer, OCR of scans and
-image areas, hybrid pages) and images (PNG, JPEG, TIFF incl. multi-page, ...) to reading-order HTML and JSON with boxes,
-with layout, tables, math (text layer and scans), 26 scripts and strike / underline marks. It runs the released model
-folder ([`greasebird/myna-ocr`](https://huggingface.co/greasebird/myna-ocr), 21 models) with its own ONNX interpreter:
-no ONNX Runtime, no OpenCV. SkiaSharp decodes images; PDFium (native) reads PDFs. Porting rules: [PORTING.md](https://github.com/theolivenbaum/myna-ocr/blob/main/dotnet/PORTING.md).
+[![NuGet](https://img.shields.io/nuget/v/NanoOCR.svg?label=NanoOCR)](https://www.nuget.org/packages/NanoOCR/) [![NuGet](https://img.shields.io/nuget/v/NanoOCR.Models.svg?label=NanoOCR.Models)](https://www.nuget.org/packages/NanoOCR.Models/) [![NuGet](https://img.shields.io/nuget/v/NanoOCR.Cli.svg?label=NanoOCR.Cli)](https://www.nuget.org/packages/NanoOCR.Cli/)
+
+NanoOCR is a pure C# port of [Myna OCR](https://github.com/BevinV/myna-ocr) (the Python package `myna_ocr` 1.0.0):
+PDFs (text layer, OCR of scans and image areas, hybrid pages) and images (PNG, JPEG, TIFF incl. multi-page, ...) to
+reading-order HTML and JSON with boxes and PaddleOCR-style markdown, with layout, tables, math (text layer and scans),
+26 scripts and strike / underline marks. It runs the released Myna OCR model folder
+([`greasebird/myna-ocr`](https://huggingface.co/greasebird/myna-ocr), 21 models) with its own ONNX interpreter: no
+ONNX Runtime, no OpenCV. SkiaSharp decodes images; PDFium (native) reads PDFs. Code and model weights are all
+Apache-2.0. Porting rules: [PORTING.md](https://github.com/curiosity-ai/nano-ocr/blob/main/PORTING.md).
 
 Beyond the Python pipeline it writes PaddleOCR-style markdown (the format PicoOCR and the PaddleOCR-VL port write), can
-skip formula reading, classifies pages with PicoOCR's page-type model for routing, and reads tables printed a quarter turn
-on scanned pages. Packages:
+skip formula reading, classifies pages with its page-type model for routing, reads tables printed a quarter turn on
+scanned pages, and can give tables PaddleOCR's SLANet_plus structure.
 
-| Package | What it is |
-| --- | --- |
-| `NanoOCR` | the library (native: SkiaSharp, PDFium) |
-| `NanoOCR.Models` | the released model folder embedded (53 MB); reference it and no model folder or download is needed |
+Until 26.12 the name NanoOCR belonged to the C# port of Indra OCR, which is now
+[PicoOCR](#picoocr) in [`pico/`](https://github.com/curiosity-ai/nano-ocr/tree/main/pico). The Myna OCR port was
+published as MynaOCR before it took the name.
+
+## Install
+
+| Package | | |
+| --- | --- | --- |
+| [`NanoOCR`](https://www.nuget.org/packages/NanoOCR/) | [![NuGet](https://img.shields.io/nuget/v/NanoOCR.svg?label=)](https://www.nuget.org/packages/NanoOCR/) | the library (native: SkiaSharp, PDFium); .NET 10 and .NET 11 |
+| [`NanoOCR.Models`](https://www.nuget.org/packages/NanoOCR.Models/) | [![NuGet](https://img.shields.io/nuget/v/NanoOCR.Models.svg?label=)](https://www.nuget.org/packages/NanoOCR.Models/) | the released model folder (69 MB) and SLANet_plus (7.8 MB) embedded; reference it and no model folder or download is needed: `dotnet add package NanoOCR.Models` (brings `NanoOCR`) |
+| [`NanoOCR.Cli`](https://www.nuget.org/packages/NanoOCR.Cli/) | [![NuGet](https://img.shields.io/nuget/v/NanoOCR.Cli.svg?label=)](https://www.nuget.org/packages/NanoOCR.Cli/) | the `nano-ocr` command, models built in: `dotnet tool install -g NanoOCR.Cli` (.NET 11) |
+
+The tool is published per platform (`win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `linux-musl-x64`,
+`linux-musl-arm64`, `osx-x64`, `osx-arm64`) and `dotnet tool install` downloads only the one for your machine.
+Versions are CalVer (`yy.M.build`), published from `main` by
+[`.devops/azure-pipelines.yml`](https://github.com/curiosity-ai/nano-ocr/blob/main/.devops/azure-pipelines.yml).
 
 ## Use
 
 ```csharp
 using NanoOcr;
 
-// models: the NanoOCR.Models package when referenced, or ModelDir = a folder from `nano-ocr download`
+// models: the NanoOCR.Models package when referenced, or ModelDir = a model folder (`nano-ocr download` fetches one)
 var ocr = new NanoOCR(new NanoOcrOptions { Threads = 4 });
 foreach (OcrPage p in ocr.Convert("paper.pdf"))
 {
@@ -208,6 +224,9 @@ was; *Validation*).
 
 ## Command line
 
+`dotnet tool install -g NanoOCR.Cli` puts `nano-ocr` on the PATH, with the models built in (`--models DIR` reads another
+model folder instead).
+
 ```
 nano-ocr download [--models DIR]                      # the released model folder from Hugging Face
 nano-ocr INPUT [INPUT ...] [--models DIR] [--out DIR] [--json] [--html] [--md] [--overlay] [--pdf] [--format md|html|json]
@@ -284,16 +303,38 @@ What is not Python's is tested against its own reference:
 
 ## Packaging
 
-`.devops/azure-pipelines.yml` (repository root) publishes on `main`: CalVer `yy.M.<buildId % 65536>`, the
-`nuget-curiosity-org` service connection. The weights are not in git: the pipeline runs `nano-ocr download --models
-dotnet/models` and packs `NanoOCR.Models` from that folder (`-p:NanoModelsDir=DIR`; packing fails without it, building
-does not). Locally: `nano-ocr download --models dotnet/models`, then `dotnet pack src/NanoOcr.Models -c Release`. The
-models package keeps the model folder's `LICENSE`, `NOTICE` and `DATA.md` under `models/`. It also embeds
-`src/NanoOcr.Models/SlaNet/slanet_plus.onnx` (7.8 MB, committed: it is not in the released folder), PaddleOCR's
+`.devops/azure-pipelines.yml` publishes on every push to `main`: CalVer `yy.M.<buildId % 65536>` stamped on every
+package of a run, the `nuget-curiosity-org` service connection. One run packs `NanoOCR`, `NanoOCR.Models`, the
+`NanoOCR.Cli` tool (a pointer package and one `NanoOCR.Cli.<rid>` package per runtime), and PicoOCR's `PicoOCR` and
+`PicoOCR.Cli`; the per-runtime packages are pushed before the pointer packages.
+
+The model weights are committed: `src/NanoOcr.Models/Models` is the released folder as published (revision `cb972d4a`;
+every file's SHA-256 in `src/NanoOcr.Models/SHA256SUMS`, checked by `EmbeddedModelsTests`), so neither a clone nor the
+pipeline downloads anything. The models package keeps the folder's `LICENSE`, `NOTICE` and `DATA.md` under `models/`. It
+also embeds `src/NanoOcr.Models/SlaNet/slanet_plus.onnx` (7.8 MB; it is not in the released folder), PaddleOCR's
 SLANet_plus converted to ONNX by a documented, deterministic step (`SlaNet/README.md`: SHA-256 `8e849331…a7e09`), with its
 Apache-2.0 `LICENSE` and README under `models/slanet/`.
 
 ```
 dotnet build NanoOcr.slnx -c Release
-NANO_MODELS=... NANO_FIXTURES=tests/fixtures dotnet run --project tests/NanoOcr.Tests -c Release
+dotnet test --project tests/NanoOcr.Tests -c Release     # models from src/NanoOcr.Models/Models; NANO_FIXTURES for the fixtures
+dotnet pack src/NanoOcr.Models -c Release -o artifacts
 ```
+
+## PicoOCR
+
+[`pico/`](https://github.com/curiosity-ai/nano-ocr/tree/main/pico) is PicoOCR, the C# port of
+[Indra OCR](https://github.com/datalab-to/indra) that was published as NanoOCR until 26.12: a 1M-parameter CPU pipeline,
+faster than NanoOCR and less accurate on tables, math and handwriting. Its packages are `PicoOCR` and `PicoOCR.Cli`
+(command `pico-ocr`). Its code is Apache-2.0, but the Indra model weights it embeds are under Datalab's modified
+OpenRAIL-M license, which restricts their use; its packages ask you to accept both. See
+[`pico/README.md`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/README.md).
+
+## License
+
+NanoOCR's code and models are Apache-2.0: [`LICENSE`](https://github.com/curiosity-ai/nano-ocr/blob/main/LICENSE) and
+[`NOTICE`](https://github.com/curiosity-ai/nano-ocr/blob/main/NOTICE) (Myna OCR and its released weights, SLANet_plus,
+the page-type model, code carried over from PicoOCR). The model folder's own notices are in
+[`src/NanoOcr.Models/Models`](https://github.com/curiosity-ai/nano-ocr/tree/main/src/NanoOcr.Models/Models). PicoOCR, in
+`pico/`, has its own: [`pico/LICENSE`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/LICENSE) for the code and
+[`pico/MODEL_LICENSE`](https://github.com/curiosity-ai/nano-ocr/blob/main/pico/MODEL_LICENSE) for its weights.

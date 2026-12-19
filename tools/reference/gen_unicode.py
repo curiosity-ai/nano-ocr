@@ -7,7 +7,7 @@ Record per code point: category index (byte), bidi index (byte), combining class
   512 Brahmic name (textlines._BRAHMIC) 1024 LATIN in name 2048 GREEK or CYRILLIC in name
 File: magic "PYU1", version string (byte length + ascii), category names, bidi names, then runs:
   uint32 start, byte cat, byte bidi, byte ccc, ushort flags  (each run lasts until the next start).
-Run: python tools/reference/gen_unicode.py (from dotnet/)."""
+Run: python tools/reference/gen_unicode.py (from the repository root)."""
 import struct
 import sys
 import unicodedata

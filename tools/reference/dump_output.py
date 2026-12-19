@@ -64,7 +64,7 @@ def main():
     a = ap.parse_args()
     data = os.path.join(DOTNET, "tests", "data")
     if not os.path.isdir(data):
-        data = "/home/user/nano-ocr/dotnet/tests/data"
+        data = "/home/user/myna-ocr/dotnet/tests/data"
     docs = a.docs or sorted(os.path.join(data, f) for f in os.listdir(data))
 
     import cv2

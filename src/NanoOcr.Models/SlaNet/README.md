@@ -22,7 +22,7 @@ uv venv -p 3.12 p2o && uv pip install -p p2o/bin/python paddlepaddle==3.3.1 padd
 hf download PaddlePaddle/SLANet_plus --local-dir SLANet_plus
 p2o/bin/paddle2onnx --model_dir SLANet_plus --model_filename inference.json --params_filename inference.pdiparams \
     --save_file raw.onnx --opset_version 17
-p2o/bin/python dotnet/tools/slanet/fix_onnx.py raw.onnx slanet_plus.onnx
+p2o/bin/python tools/slanet/fix_onnx.py raw.onnx slanet_plus.onnx
 ```
 
 `fix_onnx.py` reshapes the decoder loop's condition to the scalar the graph declares, and rewrites `Tile` as `Expand`
