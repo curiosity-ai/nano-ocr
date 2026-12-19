@@ -47,6 +47,36 @@ public static class Crop
     [ThreadStatic]
     private static CropState? _default;
 
+    /// <summary>
+    /// <c>[f(i) for i in range(n)]</c> where each call may log to <paramref name="state"/>: run on the kernels' threads, each
+    /// chunk with a state of its own (the same <see cref="CropState.ForceFlip"/>), the log entries appended in item order —
+    /// what running them one after another does.
+    /// </summary>
+    public static T[] Map<T>(int n, CropState state, Func<int, CropState, T> f)
+    {
+        var res = new T[n];
+        if (Core.Parallelism.Workers <= 1 || n < 2)
+        {
+            for (int i = 0; i < n; i++) res[i] = f(i, state);
+            return res;
+        }
+
+        var logs = new List<bool>[n];
+        bool flip = state.ForceFlip;
+        Core.Parallelism.For(n, (long)n << 20, (a, b) =>
+        {
+            var st = new CropState { ForceFlip = flip };
+            for (int i = a; i < b; i++)
+            {
+                res[i] = f(i, st);
+                logs[i] = [.. st.CandLog];
+                st.CandLog.Clear();
+            }
+        });
+        foreach (List<bool> l in logs) state.CandLog.AddRange(l);
+        return res;
+    }
+
     /// <summary>This thread's module state (Python's module globals).</summary>
     public static CropState Default => _default ??= new CropState();
 

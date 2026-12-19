@@ -89,6 +89,7 @@ public class RecognitionTests : IDisposable
         var replay = new ReplayModels(document, models) { FloatTolerance = 0 };
         var provider = new NamedReplay(replay);
         var rr = new RoutedRecognizer(provider, models);
+        using var serial = Core.Parallelism.Use(1);   // the replay serves recorded runs in Python's order
         Assert.True(Lexicon.CyrillicGreek);
         Assert.Equal(48, rr.Hi);
         using JsonDocument calls = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "calls.json")));

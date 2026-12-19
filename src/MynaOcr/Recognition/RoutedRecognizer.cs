@@ -159,9 +159,14 @@ public sealed class RoutedRecognizer
     {
         if (_r6 is not null)
         {
-            _p6 = WindowProbs(crops, _r6);
-            _p3 = WindowProbs(crops, _router);
-            return _p3;
+            Probs? p6 = null, p3 = null;   // two models on the same windows: at once
+            Parallelism.Jobs([1.0, 1.0], j =>
+            {
+                if (j == 0) p6 = WindowProbs(crops, _r6);
+                else p3 = WindowProbs(crops, _router);
+            });
+            (_p6, _p3) = (p6, p3);
+            return _p3!;
         }
 
         return WindowProbs(crops, _router);
@@ -206,10 +211,13 @@ public sealed class RoutedRecognizer
     /// <summary><c>RoutedRecognizer._probs1</c>: softmax of the router's logits on each line's first RW columns (float32).</summary>
     private static Probs Probs1(IReadOnlyList<InkCrop> crops, IModelSession sess)
     {
-        var all = new List<double>();
-        int C = 3;
-        for (int i = 0; i < crops.Count; i += Route.RouterBatch)
+        int nb = (crops.Count + Route.RouterBatch - 1) / Route.RouterBatch;
+        var parts = new float[nb][];
+        var cs = new int[nb];
+        // the batches are independent: run at once, each with its share of the threads
+        Parallelism.Jobs([.. Enumerable.Range(0, nb).Select(b => (double)Math.Min(Route.RouterBatch, crops.Count - (b * Route.RouterBatch)))], b =>
         {
+            int i = b * Route.RouterBatch;
             var part = crops.Skip(i).Take(Route.RouterBatch).Select(c => c.Columns(0, Route.RW)).ToList();
             int W = Math.Max(8, (int)(Math.Ceiling(part.Max(c => c.Width) / 8.0) * 8));
             Tensor x = Tensor.Float([part.Count, 1, 32, W], clear: true);
@@ -224,21 +232,29 @@ public sealed class RoutedRecognizer
             Tensor[] o = sess.Run(null, new Dictionary<string, Tensor> { ["x"] = x, ["widths"] = Tensor.FromLongs(widths, part.Count) });
             x.Release();
             Tensor lg = o[0];
-            C = lg.Shape[1];
+            int C = lg.Shape[1];
             float[] l = lg.Floats.ToArray();
             foreach (Tensor t in o) t.Release();
             var e = new float[C];
+            var p = new float[part.Count * C];
             for (int j = 0; j < part.Count; j++)
             {
                 float mx = l[j * C];
                 for (int c = 1; c < C; c++) mx = Math.Max(mx, l[j * C + c]);   // np.max (no NaN here)
                 for (int c = 0; c < C; c++) e[c] = MathF.Exp(l[j * C + c] - mx);
                 float s = Py.PairwiseSum(e);
-                for (int c = 0; c < C; c++) all.Add(e[c] / s);
+                for (int c = 0; c < C; c++) p[j * C + c] = e[c] / s;
             }
-        }
 
-        return new Probs([.. all], crops.Count, C, true);
+            parts[b] = p;
+            cs[b] = C;
+        });
+        int C0 = nb > 0 ? cs[0] : 3;
+        var all = new double[crops.Count * C0];
+        int at = 0;
+        foreach (float[] p in parts)
+            foreach (float v in p) all[at++] = v;
+        return new Probs(all, crops.Count, C0, true);
     }
 
     /// <summary><c>RoutedRecognizer.route</c>: per line the group index, the runner-up (-1 when sure), the best group other than L.</summary>
