@@ -37,16 +37,17 @@ public sealed record RoutedResult<TOutput>(RoutedPage Page, int Route, TOutput O
 
 /// <summary>
 /// Reads each page with Myna, classifies it (<see cref="PageClassifier"/> by default), and hands it to the recognizer
-/// registered for its category — Myna's own reading for printed text, say, and a heavier engine (PaddleOCR-VL) for
-/// handwriting and tables — falling back to a default for anything else.
+/// registered for its category — Myna's own reading for printed text and tables, say, and a heavier engine
+/// (PaddleOCR-VL) for handwriting — falling back to a default for anything else. <see cref="PageRouting"/> says which
+/// engine each category should go to.
 /// </summary>
 /// <remarks>
 /// <code>
 /// var myna = new MynaOCR(new MynaOcrOptions { ClassifyPages = true, KeepImages = true });
 /// var router = new PageRouter&lt;string&gt;(myna)
 ///     .When(PageCategory.PrintedText, page => page.Ocr.Markdown)
-///     .When(PageCategory.TableOrComplex, page => paddle.Parse(page.Image!).ToMarkdown())
-///     .When(PageCategory.Handwritten, page => paddle.Parse(page.Image!).ToMarkdown())
+///     .When(c => PageRouting.Recommend(c).Engine == OcrEngine.PaddleOcrVL, page => paddle.Parse(page.Image!).ToMarkdown())
+///     .When(c => PageRouting.Recommend(c).Engine == OcrEngine.Florence2, page => florence.Read(page.Image!))
 ///     .Otherwise(page => page.Ocr.Markdown);
 /// foreach (RoutedResult&lt;string&gt; r in router.Route("scan.pdf")) { … }
 /// </code>

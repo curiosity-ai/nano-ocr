@@ -341,7 +341,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
 
         if (files.Count == 0) return Error("classify: inputs are required");
         var ocr = new MynaOCR(new MynaOcrOptions { ModelDir = models, Threads = threads, ClassifyPages = model });
-        Console.WriteLine("file\tpage\tcategory\tp_printed\tp_table\tp_handwritten\tp_photo\tconfidence\tunread\ttables\ttable_count\tline_height\twide\treason");
+        Console.WriteLine("file\tpage\tcategory\tp_printed\tp_table\tp_handwritten\tp_photo\tconfidence\tunread\ttables\ttable_count\tline_height\twide\tlines\thw\treason");
         int failed = 0;
         foreach (string f in files)
         {
@@ -353,7 +353,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                     PageSignals s = c.Signals;
                     string p = s.Type is { } t ? string.Join("\t", t.Probabilities.Select(v => v.ToString("0.000", CultureInfo.InvariantCulture))) : "\t\t\t";
                     Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                        $"{f}\t{r.Index + 1}\t{c.Category}\t{p}\t{s.Confidence:0.000}\t{s.LowConfidenceShare:0.000}\t{s.TableShare:0.000}\t{s.Tables}\t{s.LineHeight:0.0000}\t{s.WideLineShare:0.000}\t{c.Reason}"));
+                        $"{f}\t{r.Index + 1}\t{c.Category}\t{p}\t{s.Confidence:0.000}\t{s.LowConfidenceShare:0.000}\t{s.TableShare:0.000}\t{s.Tables}\t{s.LineHeight:0.0000}\t{s.WideLineShare:0.000}\t{s.Lines}\t{s.HandwritingShare:0.000}\t{c.Reason}"));
                 }
             }
             catch (Exception e) when (e is not OutOfMemoryException)

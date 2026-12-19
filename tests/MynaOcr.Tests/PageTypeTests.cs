@@ -95,10 +95,57 @@ public sealed class PageTypeTests
 
         // the model decides when the page carries its verdict
         var photo = PageTypePrediction.FromProbabilities([0.1f, 0.1f, 0.1f, 0.7f]);
-        Assert.Equal(PageCategory.Photo, PageClassifier.Classify(Of(good, [], photo)).Category);
+        Assert.Equal(PageCategory.Photo, PageClassifier.Classify(Of([.. good.Take(5)], [], photo)).Category);
         var unsure = PageTypePrediction.FromProbabilities([0.3f, 0.3f, 0.2f, 0.2f]);
-        Assert.Equal(PageCategory.Mixed, PageClassifier.Classify(Of(good, [], unsure)).Category);
+        Assert.Equal(PageCategory.PrintedText, PageClassifier.Classify(Of(good, [], unsure)).Category);   // read well: Myna's reading stands
+        Assert.Equal(PageCategory.Mixed, PageClassifier.Classify(Of(good, [], unsure), PageClassifierOptions.Default with { UnsureUsesReading = false }).Category);
         var printed = PageTypePrediction.FromProbabilities([0.9f, 0.05f, 0.03f, 0.02f]);
         Assert.Equal(PageCategory.Mixed, PageClassifier.Classify(Of(unread, [], printed)).Category);   // looks printed, read poorly
+        Assert.Equal(PageCategory.PrintedText, PageClassifier.Classify(Of(good, [], printed)).Category);
+
+        // tables read poorly go to the fallback too (CheckTableReading), unless switched off
+        var table = PageTypePrediction.FromProbabilities([0.05f, 0.9f, 0.03f, 0.02f]);
+        Assert.Equal(PageCategory.TableOrComplex, PageClassifier.Classify(Of(good, [], table)).Category);
+        Assert.Equal(PageCategory.Mixed, PageClassifier.Classify(Of(unread, [], table)).Category);
+        Assert.Equal(PageCategory.TableOrComplex,
+            PageClassifier.Classify(Of(unread, [], table), PageClassifierOptions.Default with { CheckTableReading = false }).Category);
+
+        // an unsure verdict keeps a confident reading of print or a table; not of handwriting, and not a poor reading
+        var unsurePrinted = PageTypePrediction.FromProbabilities([0.35f, 0.3f, 0.2f, 0.15f]);
+        var unsureTable = PageTypePrediction.FromProbabilities([0.3f, 0.35f, 0.2f, 0.15f]);
+        var unsureHand = PageTypePrediction.FromProbabilities([0.3f, 0.2f, 0.35f, 0.15f]);
+        Assert.Equal(PageCategory.PrintedText, PageClassifier.Classify(Of(good, [], unsurePrinted)).Category);
+        Assert.Equal(PageCategory.TableOrComplex, PageClassifier.Classify(Of(good, [], unsureTable)).Category);
+        Assert.Equal(PageCategory.Mixed, PageClassifier.Classify(Of(good, [], unsureHand)).Category);
+        Assert.Equal(PageCategory.Mixed, PageClassifier.Classify(Of(unread, [], unsurePrinted)).Category);
+        Assert.Equal(PageCategory.Mixed, PageClassifier.Classify(Of(good, [], unsurePrinted), PageClassifierOptions.Default with { UnsureUsesReading = false }).Category);
+
+        // photos: a scene, a text-dense photo (receipt), and print the model took for a photo
+        List<Seg> Lines(int n, double conf) => [.. Enumerable.Range(0, n).Select(i => S(20 * i, conf))];
+        Assert.Equal(PageCategory.Photo, PageClassifier.Classify(Of(Lines(5, 0.9), [], photo)).Category);
+        Assert.Equal(PageCategory.Photo, PageClassifier.Classify(Of(Lines(20, 0.5), [], photo)).Category);
+        Assert.Equal(PageCategory.DocumentPhoto, PageClassifier.Classify(Of(Lines(20, 0.8), [], photo)).Category);
+        Assert.Equal(PageCategory.Photo, PageClassifier.Classify(Of(Lines(9, 0.8), [], photo)).Category);
+        Assert.Equal(PageCategory.PrintedText, PageClassifier.Classify(Of(Lines(20, 0.97), [], photo)).Category);
+        Assert.Equal(PageCategory.Photo, PageClassifier.Classify(Of(Lines(20, 0.8), [], photo), PageClassifierOptions.Default with { DocumentPhotoLines = 0 }).Category);
+
+        // the handwriting reader's share is measured
+        List<Seg> hw = Lines(4, 0.9);
+        hw[0].Hw = true;
+        Assert.Equal(0.25, PageClassifier.Signals(Of(hw, [])).HandwritingShare);
+    }
+
+    [Fact]
+    public void RoutingTable()
+    {
+        foreach (PageCategory c in Enum.GetValues<PageCategory>()) Assert.NotNull(PageRouting.Recommend(c));
+        Assert.Equal(OcrEngine.Myna, PageRouting.Recommend(PageCategory.PrintedText).Engine);
+        Assert.Equal(new EngineRecommendation(OcrEngine.Myna, true, PageRouting.Table[PageCategory.TableOrComplex].Reason), PageRouting.Recommend(PageCategory.TableOrComplex));
+        Assert.Equal(OcrEngine.PaddleOcrVL, PageRouting.Recommend(PageCategory.Handwritten).Engine);
+        Assert.Equal(OcrEngine.PaddleOcrVL, PageRouting.Recommend(PageCategory.Mixed).Engine);
+        Assert.Equal(OcrEngine.PaddleOcrVL, PageRouting.Recommend(PageCategory.DocumentPhoto).Engine);
+        Assert.Equal(OcrEngine.Florence2, PageRouting.Recommend(PageCategory.Photo).Engine);
+        Assert.Equal(OcrEngine.PaddleOcrVL, PageRouting.Recommend(PageCategory.TableOrComplex, preferTableStructure: true).Engine);
+        Assert.Equal(OcrEngine.Myna, PageRouting.Recommend(PageCategory.PrintedText, preferTableStructure: true).Engine);
     }
 }

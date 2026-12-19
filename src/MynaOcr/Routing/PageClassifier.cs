@@ -1,8 +1,9 @@
 namespace MynaOcr.Routing;
 
 // Ported from NanoOCR (curiosity-ai/nano-ocr, Apache-2.0): src/NanoOcr/Routing/PageClassifier.cs. The signals are
-// taken from Myna's page (its segments and blocks) instead of NanoOCR's; the thresholds are NanoOCR's, calibrated on
-// Myna's readings (the model-based verdict, the default, depends on them only through the low-confidence check).
+// taken from Myna's page (its segments and blocks) instead of NanoOCR's. The model-based path (the default) was
+// recalibrated on Myna's readings for the routing table of PageRouting (tools/routing/README.md); the reading-only rules
+// keep NanoOCR's thresholds.
 
 /// <summary>What kind of page a <see cref="PageClassifier"/> takes a page for.</summary>
 public enum PageCategory
@@ -25,6 +26,13 @@ public enum PageCategory
     /// reading alone cannot tell a photo with little text from an almost empty page.
     /// </summary>
     Photo,
+
+    /// <summary>
+    /// A camera photo dense with text Myna could read — a receipt, a page photographed rather than scanned: the
+    /// page-type model says photo, and Myna found at least <see cref="PageClassifierOptions.DocumentPhotoLines"/> lines
+    /// at a confidence of <see cref="PageClassifierOptions.DocumentPhotoConfidence"/> or more. Only with the model.
+    /// </summary>
+    DocumentPhoto,
 }
 
 /// <summary>
@@ -40,6 +48,7 @@ public enum PageCategory
 /// <param name="WideLineShare">Share of lines wider than <see cref="PageClassifierOptions.WideLine"/> of the page width.</param>
 /// <param name="TextLayer">The page was read from a PDF text layer (born digital).</param>
 /// <param name="Type">The page-type model's verdict, when the page was classified (<see cref="MynaOcrOptions.ClassifyPages"/>).</param>
+/// <param name="HandwritingShare">Share of lines Myna's handwriting reader read (<see cref="Seg.Hw"/>).</param>
 public sealed record PageSignals(
     int Lines,
     double Confidence,
@@ -49,7 +58,8 @@ public sealed record PageSignals(
     double LineHeight,
     double WideLineShare,
     bool TextLayer,
-    PageTypePrediction? Type = null);
+    PageTypePrediction? Type = null,
+    double HandwritingShare = 0);
 
 /// <summary>A page's category, the signals behind it, and the rule that decided.</summary>
 /// <param name="Category">The category.</param>
@@ -87,11 +97,24 @@ public sealed record PageClassifierOptions
     /// <summary>This share of lines in tables or forms: <see cref="PageCategory.TableOrComplex"/>.</summary>
     public double TableShare { get; init; } = 0.25;
 
-    /// <summary>Printed text needs at least this confidence…</summary>
+    /// <summary>
+    /// Myna read a page well when its confidence is at least this… A printed or table page read below it is
+    /// <see cref="PageCategory.Mixed"/> (a stronger reader is worth the time). Recalibrated on Myna's readings
+    /// (<c>tools/routing/README.md</c>): on OmniDocBench the pages below 0.85 are where PaddleOCR-VL reads far better
+    /// (word F1 ~0.97 against ~0.6), above 0.9 the two read alike; 0.85 happens to be NanoOCR's number too.
+    /// </summary>
     public double PrintedConfidence { get; init; } = 0.85;
 
-    /// <summary>…and at most this share of unread lines.</summary>
+    /// <summary>…and at most this share of its lines are unread.</summary>
     public double PrintedUnreadShare { get; init; } = 0.35;
+
+    /// <summary>
+    /// Whether the low-confidence check (<see cref="PrintedConfidence"/>, <see cref="PrintedUnreadShare"/>) also
+    /// applies to pages the model calls tables. On by default: with Myna reading table pages it decides much of the
+    /// routed pages' accuracy (OmniDocBench sample, routed: all-content word F1 0.946 without it, 0.971 with it, against
+    /// 0.942 for PaddleOCR-VL on every page). NanoOCR checked printed pages only (its tables all went to a VLM).
+    /// </summary>
+    public bool CheckTableReading { get; init; } = true;
 
     /// <summary>
     /// Decide with the page-type model's verdict when the page carries one (the default); false
@@ -100,11 +123,35 @@ public sealed record PageClassifierOptions
     public bool UseModel { get; init; } = true;
 
     /// <summary>
-    /// The page-type model must be at least this sure, or the page is <see cref="PageCategory.Mixed"/>.
-    /// Chosen on the held-out pages of <c>tools/pagetype</c>: 0.4 sends 83% of them to the engine of
-    /// their class with 6% left to the fallback; 0.6 sends 80% with 23% left over.
+    /// The page-type model must be at least this sure, or the page is <see cref="PageCategory.Mixed"/> (unless
+    /// <see cref="UnsureUsesReading"/> takes it). 0.4 was the best of 0.3-0.6 on the tuning half of the 610 held-out pages.
     /// </summary>
     public double ModelConfidence { get; init; } = 0.4;
+
+    /// <summary>
+    /// When the model is unsure but its best guess is printed or table and Myna read the page well (the
+    /// low-confidence check passes), keep Myna's reading (<see cref="PageCategory.PrintedText"/> or
+    /// <see cref="PageCategory.TableOrComplex"/>) instead of calling the page <see cref="PageCategory.Mixed"/>. An unsure
+    /// verdict on handwriting or a photo stays Mixed: Myna's handwriting reader is confident even when wrong.
+    /// </summary>
+    public bool UnsureUsesReading { get; init; } = true;
+
+    /// <summary>
+    /// A photo with at least this many lines read at <see cref="DocumentPhotoConfidence"/> or more is a
+    /// <see cref="PageCategory.DocumentPhoto"/> (a receipt, a photographed page); fewer, a scene
+    /// (<see cref="PageCategory.Photo"/>). 0 turns the split off. On CORD receipts and Total-Text scenes (full
+    /// resolution) the split takes receipt word F1 from 0.749 (all to Florence-2) to 0.831 and costs scenes 0.006.
+    /// </summary>
+    public int DocumentPhotoLines { get; init; } = 10;
+
+    /// <summary>The confidence a <see cref="PageCategory.DocumentPhoto"/> reading needs (see <see cref="DocumentPhotoLines"/>).</summary>
+    public double DocumentPhotoConfidence { get; init; } = 0.7;
+
+    /// <summary>
+    /// A photo Myna read with this confidence or more over <see cref="DocumentPhotoLines"/> lines is printed text the
+    /// model took for a photo (colour magazine and newspaper pages, slides): <see cref="PageCategory.PrintedText"/>.
+    /// </summary>
+    public double PhotoPrintedConfidence { get; init; } = 0.95;
 }
 
 /// <summary>
@@ -124,12 +171,16 @@ public sealed record PageClassifierOptions
 /// <see cref="PageCategory.Mixed"/>, which a router sends to its fallback.
 /// </para>
 /// <para>
-/// NanoOCR calibrated these thresholds on RVL-CDIP with NanoOCR's readings (its <c>PageClassifier</c> documents the
-/// figures); they have not been recalibrated on Myna's readings. With the page-type model
-/// (<see cref="PageTypeModel"/>, the default whenever the page was classified) the decision is the model's: on NanoOCR's
-/// 610 held-out pages (RVL-CDIP scans, IAM handwriting, photos), 83% reach the engine of their class against 43% with the
-/// rules alone, every photo is recognised and no handwritten page is called printed (NanoOCR's
-/// <c>tools/pagetype/README.md</c>). A classifier of your own can replace this one in <see cref="PageRouter{TOutput}"/>.
+/// NanoOCR calibrated the reading-only thresholds on RVL-CDIP with NanoOCR's readings (its <c>PageClassifier</c>
+/// documents the figures); they are kept as they were. With the page-type model (<see cref="PageTypeModel"/>, the
+/// default whenever the page was classified) the decision is the model's, checked against Myna's reading; those checks
+/// were recalibrated on Myna's readings for <see cref="PageRouting"/>'s table (Myna for print and tables, PaddleOCR-VL
+/// for handwriting, text-dense photos and poorly read pages, Florence-2 for scenes; <c>tools/routing/README.md</c>). On
+/// the 610 held-out pages of NanoOCR's <c>tools/pagetype</c> (RVL-CDIP scans, IAM handwriting, photos; thresholds tuned on
+/// one half, reported on the other) 84.3% reach the engine of their class against 81.4% with NanoOCR's checks; on 174
+/// pages with ground truth (printed, OmniDocBench, forms, handwriting, receipts, scenes) the routed reading scores a mean
+/// word F1 of 0.871 at 10.3 s a page, against 0.836 at 21.1 s for NanoOCR with its routes and 0.804 at 41 s for
+/// PaddleOCR-VL on every page. A classifier of your own can replace this one in <see cref="PageRouter{TOutput}"/>.
 /// </para>
 /// </remarks>
 public static class PageClassifier
@@ -181,25 +232,36 @@ public static class PageClassifier
     }
 
     /// <summary>
-    /// The page-type model's verdict, checked against the reading where the reading knows better:
-    /// a page that looks printed but that Myna read with low confidence is a degraded scan or an
-    /// unusual script, and goes to the fallback like any other page Myna is unsure of.
+    /// The page-type model's verdict, checked against the reading where the reading knows better: a printed or table
+    /// page Myna read with low confidence is a degraded scan, an unusual script or a page Myna's layout misread, and
+    /// goes to the fallback like any other page Myna is unsure of; an unsure verdict on a page Myna read well keeps
+    /// Myna's reading; a photo dense with well-read lines is a photographed document.
     /// </summary>
     private static PageClassification FromModel(PageSignals s, PageTypePrediction type, PageClassifierOptions o)
     {
         string verdict = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"page-type model: {type.Type.ToString().ToLowerInvariant()} ({type.Confidence:0.00})");
+        bool poor = s.Lines >= o.MinLines && (s.Confidence < o.PrintedConfidence || s.LowConfidenceShare >= o.PrintedUnreadShare);
         if (type.Confidence < o.ModelConfidence)
         {
+            if (o.UnsureUsesReading && s.Lines >= o.MinLines && !poor && type.Type is PageType.Printed or PageType.Table)
+            {
+                return new(type.Type == PageType.Table ? PageCategory.TableOrComplex : PageCategory.PrintedText, s, verdict + ", unsure, but read confidently");
+            }
+
             return new(PageCategory.Mixed, s, verdict + ", unsure");
         }
 
         return type.Type switch
         {
-            PageType.Printed when s.Lines >= o.MinLines && (s.Confidence < o.PrintedConfidence || s.LowConfidenceShare >= o.PrintedUnreadShare)
-                => new(PageCategory.Mixed, s, verdict + ", but read with low confidence"),
+            PageType.Printed when poor => new(PageCategory.Mixed, s, verdict + ", but read with low confidence"),
             PageType.Printed => new(PageCategory.PrintedText, s, verdict),
+            PageType.Table when poor && o.CheckTableReading => new(PageCategory.Mixed, s, verdict + ", but read with low confidence"),
             PageType.Table => new(PageCategory.TableOrComplex, s, verdict),
             PageType.Handwritten => new(PageCategory.Handwritten, s, verdict),
+            _ when o.DocumentPhotoLines > 0 && s.Lines >= o.DocumentPhotoLines && s.Confidence >= o.PhotoPrintedConfidence
+                => new(PageCategory.PrintedText, s, verdict + ", but read confidently line after line"),
+            _ when o.DocumentPhotoLines > 0 && s.Lines >= o.DocumentPhotoLines && s.Confidence >= o.DocumentPhotoConfidence
+                => new(PageCategory.DocumentPhoto, s, verdict + ", dense with readable text"),
             _ => new(PageCategory.Photo, s, verdict),
         };
     }
@@ -215,7 +277,7 @@ public static class PageClassifier
         int n = lines.Count;
         if (n == 0) return new(0, 0, 0, 0, 0, 0, 0, textLayer, page.Type);
         double weighted = 0, weights = 0;
-        int low = 0, wide = 0;
+        int low = 0, wide = 0, hw = 0;
         var heights = new double[n];
         for (int i = 0; i < n; i++)
         {
@@ -224,6 +286,7 @@ public static class PageClassifier
             weighted += l.Conf * w;
             weights += w;
             low += l.Conf < o.LowConfidence ? 1 : 0;
+            hw += l.Hw ? 1 : 0;
             wide += page.Width > 0 && l.Box[2] - l.Box[0] > o.WideLine * page.Width ? 1 : 0;
             heights[i] = l.Box[3] - l.Box[1];
         }
@@ -242,6 +305,7 @@ public static class PageClassifier
             page.Height > 0 ? median / page.Height : 0,
             (double)wide / n,
             textLayer,
-            page.Type);
+            page.Type,
+            (double)hw / n);
     }
 }

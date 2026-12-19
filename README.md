@@ -63,15 +63,29 @@ spans kept, PaddleOCR's styles), `equation` → display formula (`$$…$$`), `pa
 unless kept), everything else → text. Each block's text is the text the HTML shows (same joins, hyphenation, clean-up), so
 the two say the same words in the same order; `MarkdownTests` checks that on every corpus page.
 
-**Routing.** With `ClassifyPages`, `PageClassifier` sorts pages into printed / table / handwritten / photo / mixed from the
-model's verdict checked against the reading, and `PageRouter<TOutput>` hands each page to the engine registered for its
-category (Myna for print, PaddleOCR-VL for tables and handwriting, say):
+**Routing.** With `ClassifyPages`, `PageClassifier` sorts pages into printed / table / handwritten / photo / document
+photo / mixed from the model's verdict checked against Myna's reading, and `PageRouting` says which engine each category
+should be read with when Myna is the first reader (measured in `tools/routing/README.md`; word F1 against ground truth,
+4 vCPU, seconds for the engine alone):
+
+| category | engine | why |
+| --- | --- | --- |
+| `PrintedText` | Myna | printed pages 0.944, the same as PaddleOCR-VL (28 s a page) |
+| `TableOrComplex` | Myna, `SlaNet` on | forms (FUNSD) 0.886 against PaddleOCR-VL's 0.877 at 36 s; `preferTableStructure` sends them to PaddleOCR-VL for its table structure (TEDS 0.95 against 0.44) |
+| `Handwritten` | PaddleOCR-VL | IAM pages 0.859 against Myna's 0.373 and Florence-2's 0.396 |
+| `Mixed` | PaddleOCR-VL | read poorly by Myna (confidence < 0.85, tables included) or an unsure verdict on a page Myna could not read well: OmniDocBench pages below 0.85 read ~0.6 with Myna, ~0.97 with PaddleOCR-VL |
+| `DocumentPhoto` | PaddleOCR-VL | a photo with 10+ lines read at 0.7+: receipts (CORD) 0.890 against Florence-2's 0.749 |
+| `Photo` | Florence-2 | scenes (Total-Text) 0.662 against 0.185 and 0.141 |
+
+Over 174 pages with ground truth the routed reading scores a mean word F1 of 0.871 at 10.3 s a page, against 0.836 at
+21.1 s for NanoOCR with the routes it was used with, and 0.804 at 41 s for PaddleOCR-VL on every page. `PageRouter<TOutput>`
+hands each page to the recognizer registered for its category:
 
 ```csharp
-var myna = new MynaOCR(new MynaOcrOptions { ClassifyPages = true, KeepImages = true });
+var myna = new MynaOCR(new MynaOcrOptions { ClassifyPages = true, KeepImages = true, SlaNet = true });
 var router = new PageRouter<string>(myna)
-    .When(PageCategory.PrintedText, page => page.Ocr.Markdown)
-    .When(PageCategory.TableOrComplex, page => paddle.Parse(page.Image!))
+    .When(c => PageRouting.Recommend(c).Engine == OcrEngine.PaddleOcrVL, page => paddle.Parse(page.Image!))
+    .When(c => PageRouting.Recommend(c).Engine == OcrEngine.Florence2, page => florence.Read(page.Image!))
     .Otherwise(page => page.Ocr.Markdown);
 ```
 
@@ -224,7 +238,7 @@ What is not Python's is tested against its own reference:
 - `PageTypeTests`: the page-type input byte-identical to NanoOCR's `pagetype_input.letterbox` (OpenCV INTER_AREA) and the
   probabilities within 1.7e-5 of ONNX Runtime on all 20 corpus pages (`tools/reference/dump_pagetype.py`); against
   NanoOCR's own C# classifier on the same page images, inputs and probabilities are bit-identical. Classifying leaves the
-  reading unchanged.
+  reading unchanged. `ClassifierRules` and `RoutingTable` pin the recalibrated checks and the routing table.
 - `MarkdownTests`: NanoOCR's markdown tests, Myna's label mapping and table conversion, and the HTML-vs-markdown text
   check on every corpus page.
 - `SidewaysTests`: the corpus by replay with the fallback on, and `tests/sideways/synth_sideways.png`
