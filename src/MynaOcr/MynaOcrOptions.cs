@@ -48,11 +48,13 @@ public sealed class MynaOcrOptions
     public bool KeepImages { get; set; }
 
     /// <summary>
-    /// When a page read upright leaves a large inked region with few or no lines (a table or figure printed at 90°
-    /// beside upright text), read that region again turned a quarter turn and add its lines .
-    /// Off by default: see the README's validation figures for why.
+    /// Not in Python: when a scanned page read upright leaves a large inked region with no lines on it (a table printed a
+    /// quarter turn beside upright text), probe that region a quarter turn each way and, when one direction reads clearly
+    /// better, read it in that frame and add its lines and blocks (<c>Converter.Sideways</c> has the thresholds). On by
+    /// default: it changes none of the 20 corpus pages (it does not even probe one) and, of the 51-page OmniDocBench
+    /// sample, only the page with a sideways table, which it reads.
     /// </summary>
-    public bool SidewaysFallback { get; set; }
+    public bool SidewaysFallback { get; set; } = true;
 
     /// <summary>The markdown flavour and the document-level passes (title, heading levels, tables across pages).</summary>
     public MarkdownOptions Markdown { get; set; } = MarkdownOptions.Default;

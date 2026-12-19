@@ -19,7 +19,8 @@ namespace MynaOcr.Cli;
 /// </code>
 /// With none of --json / --html / --md / --overlay / --pdf given, all five are written: OUT/&lt;name&gt;.json,
 /// OUT/&lt;name&gt;.html, OUT/&lt;name&gt;.md, OUT/&lt;name&gt;.p&lt;k&gt;.png, OUT/&lt;name&gt;.searchable.pdf (the .md is not
-/// Python's; the other four are byte-identical to Python's CLI with the default options). Inputs that share a file name
+/// Python's; the other four are byte-identical to Python's CLI on every page the sideways fallback leaves alone, which is
+/// every page of the test corpus; --no-sideways gives Python's reading everywhere). Inputs that share a file name
 /// get a numeric suffix (&lt;name&gt;-2, ...). An input that cannot be read is reported and skipped; the exit code is then 1.
 /// </summary>
 internal static class Program
@@ -27,9 +28,9 @@ internal static class Program
     private const string Usage =
         "usage: myna-ocr [-h] [--models MODELS] [--out OUT] [--json] [--html] [--md] [--overlay] [--pdf] [--format {md,html,json}]\n" +
         "                [--pages PAGES] [--threads THREADS] [--dpi DPI] [--no-math] [--keep-furniture] [--plain] [--merge-tables]\n" +
-        "                [--title-levels] [--no-doc-title] [--classify] [--sideways] inputs [inputs ...]\n" +
+        "                [--title-levels] [--no-doc-title] [--classify] [--no-sideways] inputs [inputs ...]\n" +
         "       myna-ocr classify [--models DIR] [--no-model] [--pages N] [--threads N] inputs [inputs ...]\n" +
-        "       myna-ocr bench [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--sideways] inputs [inputs ...]\n" +
+        "       myna-ocr bench [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways] inputs [inputs ...]\n" +
         "       myna-ocr download [--models DIR]";
 
     private const string Help = Usage + @"
@@ -56,7 +57,7 @@ options:
   --dpi DPI          resolution of image inputs that declare none, for the point sizes in JSON and the searchable PDF
                      (default 200; PDFs always use their real size)
 
-options that are not Python's (all off by default unless stated):
+options that are not Python's:
   --no-math          do not read formulas (the page as Python reads it without formdet / mathenc / mathdec / glyphtree)
   --keep-furniture   keep page headers, footers and page numbers in the markdown
   --plain            PaddleOCR's plain markdown: unstyled tables, captions as text
@@ -64,7 +65,8 @@ options that are not Python's (all off by default unless stated):
   --title-levels     heading depths from the whole document (markdown)
   --no-doc-title     do not take the opening heading for the document title (markdown)
   --classify         classify each page (printed / table / handwritten / photo) and print the verdict
-  --sideways         read a large inked region the upright reading left empty again, turned a quarter turn
+  --no-sideways      do not read a large inked region the upright reading left empty again turned a quarter turn
+                     (the sideways fallback is on by default; off, every output equals Python's)
 
 classify: per page, the category a PageRouter routes on and the page-type model's probabilities.
 
@@ -76,7 +78,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         public string? Models;
         public string Out = ".";
         public bool Json, Html, Md, Overlay, Pdf;
-        public bool NoMath, KeepFurniture, Classify, Sideways;
+        public bool NoMath, KeepFurniture, Classify, NoSideways;
         public MarkdownOptions Markdown = MarkdownOptions.Default;
         public int Pages;
         public int Threads = 4;
@@ -127,7 +129,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--title-levels": a.Markdown = a.Markdown with { TitleLevels = true }; break;
                 case "--no-doc-title": a.Markdown = a.Markdown with { DocTitle = false }; break;
                 case "--classify": a.Classify = true; break;
-                case "--sideways": a.Sideways = true; break;
+                case "--no-sideways": a.NoSideways = true; break;
                 case "--models" or "--model-dir": a.Models = Next() ?? (string?)null; if (a.Models is null) return Error($"argument {s}: expected one argument"); break;
                 case "--out": a.Out = Next() ?? ""; if (a.Out.Length == 0) return Error("argument --out: expected one argument"); break;
                 case "--pages":
@@ -155,7 +157,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
         {
             ocr = new MynaOCR(new MynaOcrOptions
             {
-                ModelDir = a.Models, Threads = a.Threads, Math = !a.NoMath, ClassifyPages = a.Classify, SidewaysFallback = a.Sideways,
+                ModelDir = a.Models, Threads = a.Threads, Math = !a.NoMath, ClassifyPages = a.Classify, SidewaysFallback = !a.NoSideways,
                 Markdown = a.Markdown, KeepFurniture = a.KeepFurniture,
             });
         }
@@ -322,14 +324,14 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
     // ----------------------------------------------------------------- bench
 
     /// <summary>
-    /// <c>myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--sideways]</c>: one untimed pass over the files (JIT, pools),
+    /// <c>myna-ocr bench FILES [--models DIR] [--threads N] [--runs R] [--no-math] [--classify] [--no-sideways]</c>: one untimed pass over the files (JIT, pools),
     /// then R timed passes; per file the best wall time, and the stage timings (page.timings) summed over the last pass.
     /// </summary>
     private static int Bench(string[] args)
     {
         string? models = null;
         int threads = 1, runs = 3;
-        bool math = true, classify = false, sideways = false;
+        bool math = true, classify = false, sideways = true;
         var files = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -340,7 +342,7 @@ download: fetch the released model folder (Hugging Face greasebird/myna-ocr) int
                 case "--runs": runs = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--no-math": math = false; break;
                 case "--classify": classify = true; break;
-                case "--sideways": sideways = true; break;
+                case "--no-sideways": sideways = false; break;
                 default: files.Add(args[i]); break;
             }
         }

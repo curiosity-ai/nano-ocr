@@ -332,6 +332,7 @@ public sealed partial class Converter
         }
 
         Page page = Finish(gray, segs, "ocr", t);
+        if (Options.SidewaysFallback) page = SidewaysPass(gray, page, t);
         if (k != 0) PipelineOps.TurnBack(page, k, W0, H0);
         page.Type = type;
         return page;
