@@ -18,10 +18,17 @@ public static class Rules
     public const int MaxSide = 2000;
     public const int MaxRules = 300;
 
-    private static readonly Lock Gate = new();
-    private static GrayImage? _cacheKey;
-    private static (double S, int H, int W, GrayImage B) _cacheImg;
-    private static readonly Dictionary<(int, int), (List<int[]> H, List<int[]> V)> CachePieces = [];
+    /// <summary>A page image's working copy and the pieces found on it per (lh, lv), kept while the image lives (Python
+    /// caches the last page image; pages read concurrently each keep their own).</summary>
+    private sealed class Prepared(double s, int h, int w, GrayImage b)
+    {
+        public readonly double S = s;
+        public readonly int H = h, W = w;
+        public readonly GrayImage B = b;
+        public readonly Dictionary<(int, int), (List<int[]> H, List<int[]> V)> Pieces = [];
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GrayImage, Prepared> Cache = [];
 
     /// <summary><c>_binary(gray)</c>: dark against its 31×31 neighbourhood by 20 levels, or darker than Otsu's threshold (at most 160); 0/1.</summary>
     public static GrayImage Binary(GrayImage g)
@@ -71,26 +78,15 @@ public static class Rules
         return res;
     }
 
-    /// <summary><c>_prep(gray)</c>: (scale, working size, binary), cached for the last page image.</summary>
-    private static (double S, int H, int W, GrayImage B) Prep(GrayImage gray)
+    /// <summary><c>_prep(gray)</c>: (scale, working size, binary), cached for the page image.</summary>
+    private static Prepared Prep(GrayImage gray)
     {
-        lock (Gate)
-        {
-            if (ReferenceEquals(_cacheKey, gray)) return _cacheImg;
-        }
-
+        if (Cache.TryGetValue(gray, out Prepared? p)) return p;
         int hh = gray.Height, ww = gray.Width;
         double s = Math.Min(1.0, MaxSide / (double)Math.Max(hh, ww));
         GrayImage g = s < 1 ? Pyramid.Area(gray, Math.Max(1, (int)(ww * s)), Math.Max(1, (int)(hh * s))) : gray;
         GrayImage b = Binary(g);
-        lock (Gate)
-        {
-            _cacheKey = gray;
-            _cacheImg = (s, g.Height, g.Width, b);
-            CachePieces.Clear();
-        }
-
-        return (s, g.Height, g.Width, b);
+        return Cache.GetValue(gray, _ => new Prepared(s, g.Height, g.Width, b));
     }
 
     /// <summary>
@@ -99,15 +95,16 @@ public static class Rules
     /// </summary>
     public static (List<float[]> Hr, List<float[]> Vr) FindRules(GrayImage gray, double unit, IReadOnlyList<float[]>? segBoxes = null)
     {
-        var (s, h, w, b) = Prep(gray);
+        Prepared prep = Prep(gray);
+        var (s, h, w, b) = (prep.S, prep.H, prep.W, prep.B);
         double u = Math.Max(unit * s, 4.0);
         int lh = (int)Math.Max(MinHUnits * u, MinFrac * w);
         int lv = (int)Math.Max(MinVUnits * u, MinFrac * h);
         (List<int[]> H, List<int[]> V) pk;
         bool hit;
-        lock (Gate)
+        lock (prep.Pieces)
         {
-            hit = CachePieces.TryGetValue((lh, lv), out pk);
+            hit = prep.Pieces.TryGetValue((lh, lv), out pk);
         }
 
         if (!hit)
@@ -115,9 +112,9 @@ public static class Rules
             GrayImage ho = Cv.MorphologyEx(b, MorphOp.Open, lh, 1);
             GrayImage vo = Cv.MorphologyEx(b, MorphOp.Open, 1, lv);
             pk = (Pieces(ho, true, 3), Pieces(vo, false, 3));
-            lock (Gate)
+            lock (prep.Pieces)
             {
-                if (ReferenceEquals(_cacheKey, gray)) CachePieces[(lh, lv)] = pk;
+                prep.Pieces[(lh, lv)] = pk;
             }
         }
 

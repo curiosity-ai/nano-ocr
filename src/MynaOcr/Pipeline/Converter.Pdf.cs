@@ -16,12 +16,20 @@ public sealed partial class Converter
     /// </summary>
     public Page PageFromPdf(Pdf.PdfDocument pdf, int index)
     {
-        _inl = null;
-        var t = new Dictionary<string, double>();
         long t0 = Stopwatch.GetTimestamp();
         RenderedPage pg = PdfPage.LoadPage(pdf, index, PipelineOps.Dpi);
+        return PageFromLoaded(pg, Ms(t0));
+    }
+
+    /// <summary>The part of <see cref="PageFromPdf"/> after the page is loaded (no pdfium calls), so that pages loaded
+    /// one after another can be read concurrently.</summary>
+    internal Page PageFromLoaded(RenderedPage pg, double loadMs)
+    {
+        _inl = null;
+        var t = new Dictionary<string, double>();
+        long t0;
         _pageSize = pg.PageSize;
-        t["load_ms"] = Ms(t0);
+        t["load_ms"] = loadMs;
         GrayImage gray = pg.Gray;
         _lastImage = gray;
         Chars ch = pg.Chars;

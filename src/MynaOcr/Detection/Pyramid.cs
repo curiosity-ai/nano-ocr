@@ -15,26 +15,18 @@ public static class Pyramid
     /// <summary><c>ON</c> (<c>MYNA_PYRAMID</c> defaults to on).</summary>
     public const bool On = true;
 
-    private static readonly Lock Gate = new();
-    private static (GrayImage Key, GrayImage G, double S)? _cache;
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GrayImage, Tuple<GrayImage, double>> Cache = [];
 
     /// <summary><c>base(gray)</c>: (the page at most <see cref="Base"/> long, its scale), cached for this image object.</summary>
     public static (GrayImage G, double S) BaseOf(GrayImage gray)
     {
-        lock (Gate)
-        {
-            if (_cache is { } c && ReferenceEquals(c.Key, gray)) return (c.G, c.S);
-        }
+        if (Cache.TryGetValue(gray, out var c)) return (c.Item1, c.Item2);
 
         int h = gray.Height, w = gray.Width;
         double s = Math.Min(1.0, Base / (double)Math.Max(h, w));
         GrayImage g = s < 1 ? Cv.Resize(gray, Math.Max(1, (int)(w * s)), Math.Max(1, (int)(h * s)), Interpolation.Area) : gray;
-        lock (Gate)
-        {
-            _cache = (gray, g, s);
-        }
-
-        return (g, s);
+        c = Cache.GetValue(gray, _ => Tuple.Create(g, s));
+        return (c.Item1, c.Item2);
     }
 
     /// <summary><c>area(gray, (w, h))</c>: gray resized to (w, h) with INTER_AREA, from the cached base when the target is no larger.</summary>

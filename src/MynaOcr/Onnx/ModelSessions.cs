@@ -73,8 +73,20 @@ public class ModelProvider
             return new TaskSession(shared, System.IO.Path.GetFileName(path), spec.Input, spec.Task);
         }
 
-        return OpenFile(path);
+        if (!ShareSessions) return OpenFile(path);
+        lock (_lock)
+        {
+            if (!_shared.TryGetValue(path, out IModelSession? s)) _shared[path] = s = OpenFile(path);
+            return s;
+        }
     }
+
+    /// <summary>
+    /// Open each model file once and hand every caller the same session (the converters of
+    /// <see cref="MynaOCR.ConvertMany"/> share their models this way). Only for sessions whose runs are independent of
+    /// each other, as this library's interpreter's are; off by default.
+    /// </summary>
+    public bool ShareSessions { get; init; }
 
     /// <summary>Opens one model file. The default runs it with this library's ONNX interpreter.</summary>
     protected virtual IModelSession OpenFile(string path) => new InterpreterSession(path);

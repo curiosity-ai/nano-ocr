@@ -61,6 +61,7 @@ public sealed class OcrPage
 public sealed class MynaOCR
 {
     private readonly Converter _conv;
+    private Converter.Pool? _pool;
 
     /// <summary>A reader with <paramref name="options"/> (defaults: the models of the <c>MynaOCR.Models</c> package, every
     /// core, Python's behaviour).</summary>
@@ -93,6 +94,35 @@ public sealed class MynaOCR
             if (p.Page.Dpi == 0 && Options.Dpi != 0) p.Page.Dpi = Options.Dpi;
             return new OcrPage(p.Index, p.Page, path);
         }));
+
+    /// <summary>
+    /// Many files, pages read concurrently: <see cref="MynaOcrOptions.Threads"/> pages at a time, each with its share of
+    /// the kernel threads (one when there are at least as many pages as threads), on converters that share the models.
+    /// The throughput form of <see cref="Convert"/>: every page reads exactly as <see cref="Convert"/> reads it; PDF pages
+    /// are loaded one after another (pdfium is not thread-safe) and read concurrently. Results come in input order: the
+    /// file's pages (document passes applied), or the error that stopped it.
+    /// </summary>
+    public IEnumerable<(string Path, IReadOnlyList<OcrPage>? Pages, Exception? Error)> ConvertMany(IEnumerable<string> paths,
+        int maxPages = 0, CancellationToken cancellationToken = default)
+    {
+        string[] all = [.. paths];
+        int workers = Options.Threads > 0 ? Options.Threads : Environment.ProcessorCount;
+        foreach (var (path, pages, err) in Converter.ConvertMany(_pool ??= new Converter.Pool(Options), all, maxPages, workers, cancellationToken))
+        {
+            if (pages is null)
+            {
+                yield return (path, null, err);
+                continue;
+            }
+
+            List<OcrPage> done = [.. Finished(pages.Select(p =>
+            {
+                if (p.Page.Dpi == 0 && Options.Dpi != 0) p.Page.Dpi = Options.Dpi;
+                return new OcrPage(p.Index, p.Page, path);
+            }))];
+            yield return (path, done, null);
+        }
+    }
 
     /// <summary>A page image in memory (gray uint8) read by OCR. <paramref name="dpi"/>: its resolution (0:
     /// <see cref="MynaOcrOptions.Dpi"/>).</summary>
