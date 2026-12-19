@@ -2,7 +2,7 @@
 
     python build_dataset.py data/ [sources]
 
-Every source is permissively licensed (see README.md), because the weights ship inside NanoOCR.
+Every source is permissively licensed (see README.md), because the weights ship inside PicoOCR.
 Every image is stored grayscale with its long side at most 1024 px (the model sees 512), with one
 manifest line per image: file, class, source, licence, split (train, or val for about 12%).
 Re-running resumes: images already in the manifest are skipped. Needs pillow; CORD needs pyarrow.

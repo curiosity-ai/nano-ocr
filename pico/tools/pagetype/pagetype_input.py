@@ -1,7 +1,7 @@
 """The page-type model's classes and input, shared by training, evaluation and the layer dumps.
 
-The C# side is NanoOcr.Pipeline.PageTypeModel.Input; the two must stay identical. OpenCV's
-INTER_AREA is what NanoOCR's CvResize reproduces to the byte, and Python's round() is Py.Round.
+The C# side is PicoOcr.Pipeline.PageTypeModel.Input; the two must stay identical. OpenCV's
+INTER_AREA is what PicoOCR's CvResize reproduces to the byte, and Python's round() is Py.Round.
 """
 
 import cv2

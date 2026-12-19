@@ -1,6 +1,6 @@
 """Fine-tunes MobileNetV3-Small (timm's mobilenetv3_small_100.lamb_in1k, ImageNet weights) as a
 four-way page-type classifier - printed, table, handwritten, photo - and exports it to ONNX for
-NanoOCR (src/NanoOcr/Models/Assets/pagetype.onnx).
+PicoOCR (src/PicoOcr/Models/Assets/pagetype.onnx).
 
     python train.py --data data/ --out out/ [--epochs 8]
 

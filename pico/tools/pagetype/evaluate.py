@@ -1,5 +1,5 @@
 """Scores pagetype.onnx on a held-out set built by build_eval.py: accuracy per source and the
-confusion matrix, through ONNX Runtime with the same input as NanoOCR builds.
+confusion matrix, through ONNX Runtime with the same input as PicoOCR builds.
 
     python evaluate.py --model out/pagetype.onnx --eval eval/
 """

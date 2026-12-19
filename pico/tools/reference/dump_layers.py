@@ -6,7 +6,7 @@
 For each model this writes ``<model>.npz`` holding the graph inputs (``in.<k>``), and the output
 of every node in execution order (``v.<k>``), plus ``<model>.json`` naming them:
 {"inputs": [names], "values": [names]}. The C# parity tests (LayerParityTests) feed the same
-inputs to NanoOcr.Onnx.InferenceSession and compare each node output.
+inputs to PicoOcr.Onnx.InferenceSession and compare each node output.
 
 The inputs are the real ones the pipeline builds — a detector input made by page_to_input, line
 crops made by crop_line, order features made by line_features, ... — so the tensors cover the
@@ -117,9 +117,9 @@ def main() -> None:
     # Orientation classifier.
     dump(a.models, a.out, "orient", {"x": orient_input(page)[None, None]})
 
-    # Page-type classifier (not Indra's: NanoOCR's own, from tools/pagetype). It lives with the
+    # Page-type classifier (not Indra's: PicoOCR's own, from tools/pagetype). It lives with the
     # embedded models rather than in the Indra model folder.
-    pagetype = ROOT / "src/NanoOcr/Models/Assets"
+    pagetype = ROOT / "src/PicoOcr/Models/Assets"
     dump(pagetype if (pagetype / "pagetype.onnx").exists() else a.models, a.out, "pagetype", {"x": model_input(page)})
 
     # Order model: the page's own line boxes and some texts.

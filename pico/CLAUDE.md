@@ -1,16 +1,16 @@
-# NanoOCR — Pure C# Port of Indra OCR
+# PicoOCR — Pure C# Port of Indra OCR
 
-This repository is **NanoOCR, a pure C# re-implementation of Indra OCR** (the Python package `indra-ocr`
+This repository is **PicoOCR, a pure C# re-implementation of Indra OCR** (the Python package `indra-ocr`
 0.3.1, Datalab). The original Python sources live in the upstream repository, <https://github.com/datalab-to/indra> (`pip install indra-ocr==0.3.1`), and
 are the **normative specification: when C# and Python disagree, Python is right.** The original
 PyPI publish workflow is disabled (`.github/workflows/publish.yml.disabled`); do not re-enable it.
-The C# packages (`NanoOCR`, `NanoOCR.Cli`) are published to NuGet by Azure DevOps,
+The C# packages (`PicoOCR`, `PicoOCR.Cli`) are published to NuGet by Azure DevOps,
 [`.devops/azure-pipelines.yml`](.devops/azure-pipelines.yml), on every push to `main` — the same
 setup as `curiosity-ai/sentence-transformers-sharp`: one CalVer version (`yy.M.<buildId>`) stamped
 on every package of a run via `/p:Version`, the repository README as the package README (so its
 links are absolute GitHub URLs). The tool is a .NET 10 RID-specific tool (`RuntimeIdentifiers` in
-`NanoOcr.Cli.csproj`): `dotnet pack` writes a pointer package and one framework-dependent
-`NanoOCR.Cli.<rid>` package per runtime, and the pipeline pushes the pointer last.
+`PicoOcr.Cli.csproj`): `dotnet pack` writes a pointer package and one framework-dependent
+`PicoOCR.Cli.<rid>` package per runtime, and the pipeline pushes the pointer last.
 
 The port owns its tensor math, ONNX graph interpreter, image operations and PDF text layer. **It
 does not use ONNX Runtime, OpenCV, or any other inference or vision library.** SkiaSharp decodes
@@ -20,26 +20,26 @@ images; PDFium (native, via P/Invoke — the engine pypdfium2 wraps) renders PDF
 
 | Path | Port of |
 | --- | --- |
-| `src/NanoOcr/Onnx/` | ONNX Runtime: `ProtoReader` + `OnnxModel` (ModelProto, no protobuf runtime), `InferenceSession` (slot-compiled, constant-folded, fused graph), `Operators` (≈55 ops, plus the fused `ConvSoftmaxPeak` / `SoftmaxPeak` in `Fused.cs`) |
-| `src/NanoOcr/Core/` | MLAS's role: `Gemm` (packed 8×32 512-bit micro-kernel where AVX-512 is accelerated, 6×16 `Vector<T>` otherwise; segmented batched products with a strip epilogue), `Parallelism` |
-| `src/NanoOcr/Imaging/` | OpenCV: `CvResize` (`resize` linear/area), `CvWarp` (`warpAffine`, `getRotationMatrix2D`), `ConnectedComponents`; `ImageIO` (SkiaSharp + libpng's gray formula), `TiffDecoder` + `Ccitt` (`imreadmulti`) |
-| `src/NanoOcr/Pdf/` | pypdfium2: `Pdfium` (P/Invoke), `PdfDocument`, `PdfPage.Render` |
-| `src/NanoOcr/Pipeline/Detection.cs` | `det_post.py` |
-| `src/NanoOcr/Pipeline/LineCrops.cs` | `rec_preproc.py`, `line_mask.crop_lines` |
-| `src/NanoOcr/Pipeline/Vocab.cs` | `vocab.py` (the inference parts) |
-| `src/NanoOcr/Pipeline/ReadingOrder.cs` | `order_post.py` |
-| `src/NanoOcr/Pipeline/Layout.cs` | `layout_post.py` (blocks → `PageElement`s; `PageMarkdown` is `page_markdown`) |
-| `src/NanoOcr/Pipeline/MarkdownWriter.cs`, `MarkdownDocument.cs`, `TitleLevels.cs`, `TableMerger.cs` | not Indra: PaddleOCR's markdown (PaddleX `MarkdownConverter`, `assign_levels_to_parsing_res`, `merge_tables_across_pages`, as the sibling port PaddleOcrSharp has them) on NanoOCR's blocks |
-| `src/NanoOcr/Pipeline/MathReader.cs` | `math.py` |
-| `src/NanoOcr/Pipeline/TextLayer.cs` | `textlayer.py` |
-| `src/NanoOcr/Pipeline/DocumentConverter.cs` | `document.py` |
-| `src/NanoOcr/Pipeline/NanoOcrEngine.cs` | `pipeline.py` (`OrtOCR`, deskew, orientation) |
-| `src/NanoOcr/Pipeline/Py.cs` | Python/numpy semantics (see below) |
-| `src/NanoOcr/NanoOCR.cs`, `OcrResult.cs` | `__init__.load`, `parallel.convert_many`; the PaddleOCR-style API |
-| `src/NanoOcr/Routing/` | not Indra: `PageClassifier` (category from the page-type model's verdict checked against the page's reading, or from the reading alone; figures in its doc comment and `tools/pagetype/README.md`) and `PageRouter<TOutput>` (category → recognizer, generic on the output) |
-| `src/NanoOcr/Pipeline/PageType.cs` | not Indra: `PageTypeModel`, NanoOCR's own MobileNetV3-Small page-type classifier (printed / table / handwritten / photo), run on the upright page when `ClassifyPages` is on; trained by `tools/pagetype/` |
-| `src/NanoOcr.Cli/` | `cli.py` (`indra-ocr`; here `nano-ocr`), plus `classify`, `bench` and `bench-gemm` |
-| `src/NanoOcr/Models/Assets/` | the `v3.1` models of `datalab-to/indra-ocr`, embedded as resources (hashes in its README), plus NanoOCR's own `pagetype.onnx` |
+| `src/PicoOcr/Onnx/` | ONNX Runtime: `ProtoReader` + `OnnxModel` (ModelProto, no protobuf runtime), `InferenceSession` (slot-compiled, constant-folded, fused graph), `Operators` (≈55 ops, plus the fused `ConvSoftmaxPeak` / `SoftmaxPeak` in `Fused.cs`) |
+| `src/PicoOcr/Core/` | MLAS's role: `Gemm` (packed 8×32 512-bit micro-kernel where AVX-512 is accelerated, 6×16 `Vector<T>` otherwise; segmented batched products with a strip epilogue), `Parallelism` |
+| `src/PicoOcr/Imaging/` | OpenCV: `CvResize` (`resize` linear/area), `CvWarp` (`warpAffine`, `getRotationMatrix2D`), `ConnectedComponents`; `ImageIO` (SkiaSharp + libpng's gray formula), `TiffDecoder` + `Ccitt` (`imreadmulti`) |
+| `src/PicoOcr/Pdf/` | pypdfium2: `Pdfium` (P/Invoke), `PdfDocument`, `PdfPage.Render` |
+| `src/PicoOcr/Pipeline/Detection.cs` | `det_post.py` |
+| `src/PicoOcr/Pipeline/LineCrops.cs` | `rec_preproc.py`, `line_mask.crop_lines` |
+| `src/PicoOcr/Pipeline/Vocab.cs` | `vocab.py` (the inference parts) |
+| `src/PicoOcr/Pipeline/ReadingOrder.cs` | `order_post.py` |
+| `src/PicoOcr/Pipeline/Layout.cs` | `layout_post.py` (blocks → `PageElement`s; `PageMarkdown` is `page_markdown`) |
+| `src/PicoOcr/Pipeline/MarkdownWriter.cs`, `MarkdownDocument.cs`, `TitleLevels.cs`, `TableMerger.cs` | not Indra: PaddleOCR's markdown (PaddleX `MarkdownConverter`, `assign_levels_to_parsing_res`, `merge_tables_across_pages`, as the sibling port PaddleOcrSharp has them) on PicoOCR's blocks |
+| `src/PicoOcr/Pipeline/MathReader.cs` | `math.py` |
+| `src/PicoOcr/Pipeline/TextLayer.cs` | `textlayer.py` |
+| `src/PicoOcr/Pipeline/DocumentConverter.cs` | `document.py` |
+| `src/PicoOcr/Pipeline/PicoOcrEngine.cs` | `pipeline.py` (`OrtOCR`, deskew, orientation) |
+| `src/PicoOcr/Pipeline/Py.cs` | Python/numpy semantics (see below) |
+| `src/PicoOcr/PicoOCR.cs`, `OcrResult.cs` | `__init__.load`, `parallel.convert_many`; the PaddleOCR-style API |
+| `src/PicoOcr/Routing/` | not Indra: `PageClassifier` (category from the page-type model's verdict checked against the page's reading, or from the reading alone; figures in its doc comment and `tools/pagetype/README.md`) and `PageRouter<TOutput>` (category → recognizer, generic on the output) |
+| `src/PicoOcr/Pipeline/PageType.cs` | not Indra: `PageTypeModel`, PicoOCR's own MobileNetV3-Small page-type classifier (printed / table / handwritten / photo), run on the upright page when `ClassifyPages` is on; trained by `tools/pagetype/` |
+| `src/PicoOcr.Cli/` | `cli.py` (`indra-ocr`; here `pico-ocr`), plus `classify`, `bench` and `bench-gemm` |
+| `src/PicoOcr/Models/Assets/` | the `v3.1` models of `datalab-to/indra-ocr`, embedded as resources (hashes in its README), plus PicoOCR's own `pagetype.onnx` |
 
 Not ported: `viewer.py` (a local web viewer), `bench/opb_indra.py` (OmniParseBench harness), the
 CenterMask path of `line_mask.py` (the v3.1 model set ships no `mask.onnx`), and the training-only
@@ -72,7 +72,7 @@ helpers (`encode_targets`, vocabulary builders, label canonicalization).
 - **Wider kernels must keep each output's FMA chain.** The 512-bit GEMM and depthwise kernels
   produce the 256-bit kernels' bits because every output is one in-order chain over k; a kernel
   that splits a reduction across lanes changes results and needs its own justification.
-- **Configuration is code, not environment.** Options live on `NanoOcrOptions`, `EngineOptions`,
+- **Configuration is code, not environment.** Options live on `PicoOcrOptions`, `EngineOptions`,
   `Parallelism` and `Gemm.Wide`; nothing reads environment variables (the original's
   `INDRA_OCR_MODEL_DIR` included — pass `ModelDir`).
 - **Pooled buffers are not zeroed.** Everything from `ArrayPool<T>.Shared` (tensors, scratch,
@@ -87,11 +87,11 @@ helpers (`encode_targets`, vocabulary builders, label canonicalization).
   is `page_markdown` byte for byte, and it is what `PipelineParityTests` pins — both styles render
   the same `PageElement`s, so a change to how blocks are built shows in the parity tests, and a
   change to the PaddleOCR style shows in `MarkdownTests`. The document-level passes (title, title
-  levels, table merging) run in `MarkdownDocument.Finish`, which `NanoOCR` applies per file.
+  levels, table merging) run in `MarkdownDocument.Finish`, which `PicoOCR` applies per file.
 
 ## The page-type model
 
-`pagetype.onnx` is the one model that is NanoOCR's rather than Indra's, so the Python package says
+`pagetype.onnx` is the one model that is PicoOCR's rather than Indra's, so the Python package says
 nothing about it: `tools/pagetype/` is its specification. Its input is
 `tools/pagetype/pagetype_input.py`, and `PageTypeModel.Input` must produce the same floats — the
 resize is OpenCV's INTER_AREA, which `CvResize` reproduces to the byte. Every training source is
@@ -110,8 +110,8 @@ fixtures generated; a change that moves an output must say why.
 ## Building and testing
 
 ```bash
-dotnet build NanoOcr.slnx -c Release
-dotnet test tests/NanoOcr.Tests            # or: dotnet run -c Release --project tests/NanoOcr.Tests
+dotnet build PicoOcr.slnx -c Release
+dotnet test tests/PicoOcr.Tests            # or: dotnet run -c Release --project tests/PicoOcr.Tests
 ```
 
 ## Performance record
@@ -120,7 +120,7 @@ Method: [`measuring-performance`](https://github.com/curiosity-ai/PaddleOCR/tree
 (the sibling port's skill) — warm runs, best of N with the spread, interleaved A/B, an untouched
 stage as control, outputs pinned by the parity tests.
 
-`nano-ocr bench page.png [--threads N] [--runs N] [--warmup N]` starts with a **machine header**
+`pico-ocr bench page.png [--threads N] [--runs N] [--warmup N]` starts with a **machine header**
 (CPU model, ISA, single-thread FMA rate at 256 and 512 bits, all-thread FMA, L1/L2/DRAM read
 bandwidth, jitter — `--no-machine` skips it). Two runs are only compared when their headers
 agree; a jitter above 5% means the host is busy. It then takes `--warmup` untimed pages (tiering,
@@ -129,11 +129,11 @@ inside the figure), prints each stage's best, median and spread, allocation and 
 page, then sub-stages one at a time with their time and allocation (thumbnail, quarter turn,
 skew, orientation, upright, detect, crops, script, recognize, assemble), and finally a separate
 profiled pass per model (`--models rec` picks the models, `--top N` the rows, `--math` adds the
-math reader). `nano-ocr bench-gemm` prints GEMM throughput at the models' shapes.
+math reader). `pico-ocr bench-gemm` prints GEMM throughput at the models' shapes.
 
 Two switches exist for A/B runs, both set in code — **the library reads no environment
 variables**: `Gemm.Wide = false` selects the 256-bit kernels instead of the 512-bit ones, and
-`EngineOptions.Fusion = false` (or `NanoOcrOptions.Fusion`) runs the graphs as written. The bench
+`EngineOptions.Fusion = false` (or `PicoOcrOptions.Fusion`) runs the graphs as written. The bench
 exposes them as `--gemm-256` and `--no-fusion` (`bench-gemm` takes `--gemm-256` too). For an A/B
 against older code, build it in a `git worktree` with the current `Bench.cs`/`MachineProfile.cs`
 copied in and alternate the two binaries.

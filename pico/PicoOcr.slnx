@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PicoOcr/PicoOcr.csproj" />
+    <Project Path="src/PicoOcr.Cli/PicoOcr.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PicoOcr.Tests/PicoOcr.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,27 +1,27 @@
 # Page-type model
 
-`src/NanoOcr/Models/Assets/pagetype.onnx` tells four kinds of page apart from the page image alone,
+`src/PicoOcr/Models/Assets/pagetype.onnx` tells four kinds of page apart from the page image alone,
 so that `PageRouter` can send each page to the engine that reads it best:
 
 | Class | What it is | Where a router typically sends it |
 | --- | --- | --- |
-| `printed` | paragraphs, headings, lists, columns — scanned or rendered | NanoOCR's own reading |
+| `printed` | paragraphs, headings, lists, columns — scanned or rendered | PicoOCR's own reading |
 | `table` | dominated by tables or forms: invoices, budgets, specifications, questionnaires | a layout-aware VLM (PaddleOCR-VL) |
 | `handwritten` | mostly handwriting: notes, letters, filled-in pages | a VLM (PaddleOCR-VL) |
 | `photo` | a camera photo: a scene, a sign, a receipt, a page photographed rather than scanned | a scene-text reader (Florence-2) |
 
-It is NanoOCR's own, not part of Indra OCR: MobileNetV3-Small (timm's
+It is PicoOCR's own, not part of Indra OCR: MobileNetV3-Small (timm's
 `mobilenetv3_small_100.lamb_in1k`, ImageNet weights, Apache-2.0) with a one-channel stem and a
 four-way head, fine-tuned end to end. 1.5M parameters, 6 MB.
 
 ## Input
 
-`pagetype_input.model_input` — and `NanoOcr.Pipeline.PageTypeModel.Input`, which must stay
+`pagetype_input.model_input` — and `PicoOcr.Pipeline.PageTypeModel.Input`, which must stay
 identical: the upright grayscale page, long side scaled to 512 with OpenCV's `INTER_AREA` (which
-NanoOCR's `CvResize` reproduces to the byte), placed top-left on a white 512×512 square, as
+PicoOCR's `CvResize` reproduces to the byte), placed top-left on a white 512×512 square, as
 `gray / 255`. The graph normalizes internally and ends in a softmax, so it returns probabilities
 in `printed, table, handwritten, photo` order. Gray rather than colour because that is the image
-the NanoOCR pipeline holds; 512 rather than 224 so that text strokes survive the downscale.
+the PicoOCR pipeline holds; 512 rather than 224 so that text strokes survive the downscale.
 
 ## Data
 
@@ -66,11 +66,11 @@ The held-out set, through ONNX Runtime (`evaluate.py`; the model alone, argmax):
 | RVL-CDIP tables: forms, invoices, budgets, specifications, questionnaires (125) | 70% | handwritten (26) — RVL forms are often filled in by hand |
 | **all (610)** | **81.6%** | |
 
-Through the router (`nano-ocr classify`, `score_classify.py`), where a verdict below 0.4 is
-`Mixed` and a page that looks printed but that NanoOCR read poorly goes to the fallback: 83.1% of
-the pages reach the engine of their class (printed → NanoOCR; table, handwritten, Mixed → a VLM;
+Through the router (`pico-ocr classify`, `score_classify.py`), where a verdict below 0.4 is
+`Mixed` and a page that looks printed but that PicoOCR read poorly goes to the fallback: 83.1% of
+the pages reach the engine of their class (printed → PicoOCR; table, handwritten, Mixed → a VLM;
 photo → Florence-2), against 42.5% for the reading rules alone; no handwritten page goes to
-NanoOCR (the rules sent 8 of 45), and every photo is recognised (the rules cannot).
+PicoOCR (the rules sent 8 of 45), and every photo is recognised (the rules cannot).
 
 The rendered office pages (`synthesize.py`) are what lifted the printed scans: without them the
 model had seen print only as dense scientific and financial pages, and called 98 of the 200
@@ -89,9 +89,9 @@ python synthesize.py data/             # 1k rendered office pages
 python build_eval.py eval/             # the held-out pages
 python train.py --data data/ --out out/ --epochs 8
 python evaluate.py --model out/pagetype.onnx --eval eval/
-cp out/pagetype.onnx ../../src/NanoOcr/Models/Assets/
+cp out/pagetype.onnx ../../src/PicoOcr/Models/Assets/
 ```
 
 Then regenerate the layer fixtures (`tools/reference/dump_layers.py`) so `LayerParityTests`
 checks the new graph against ONNX Runtime, and score the router end to end:
-`nano-ocr classify $(cat eval/files.txt)` from `eval/`, then `python score_classify.py`.
+`pico-ocr classify $(cat eval/files.txt)` from `eval/`, then `python score_classify.py`.
