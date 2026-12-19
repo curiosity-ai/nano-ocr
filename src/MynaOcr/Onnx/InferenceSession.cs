@@ -562,7 +562,8 @@ public sealed class InferenceSession
     }
 
     /// <summary>
-    /// <c>MatMul(a, b) [→ Div(·, s) | Mul(·, s)] → Softmax → MatMul(·, v)</c>, with a constant scalar <c>s</c> and every
+    /// <c>MatMul(a, b) [→ Div(·, s) | Mul(·, s)] [→ Where(mask, f, ·)] → Softmax → MatMul(·, v)</c>, with constant scalars <c>s</c>
+    /// and <c>f</c> and every
     /// intermediate read only by the next node, becomes one <c>MatMulSoftmax</c> (see <c>Operators.MatMulSoftmax</c>),
     /// which computes the same values a block of query rows at a time. It takes the place of the second product.
     /// </summary>
@@ -616,6 +617,24 @@ public sealed class InferenceSession
                 }
             }
 
+            // Where(cond, fill, scores) with a constant scalar fill: the graph models' key mask.
+            string? cond = null, fill = null;
+            int whereNode = -1;
+            string scoresValue = scaleNode >= 0 ? nodes[scaleNode].Outputs[0] : mm.Outputs[0];
+            if (nodes[at] is { OpType: "Where" } wh && Default(wh) && wh.Inputs.Count == 3 && wh.Inputs[2] == scoresValue
+                && wh.Inputs[0] != scoresValue && wh.Inputs[1] != scoresValue
+                && constants.TryGetValue(wh.Inputs[1], out Tensor? f) && f.Type == ElementType.Float && f.Length == 1)
+            {
+                cond = wh.Inputs[0];
+                fill = wh.Inputs[1];
+                whereNode = at;
+                at = Sole(wh.Outputs[0]);
+                if (at < 0)
+                {
+                    continue;
+                }
+            }
+
             if (nodes[at] is not { OpType: "Softmax" } softmax || !Default(softmax) || softmax.Outputs.Count != 1)
             {
                 continue;
@@ -630,10 +649,15 @@ public sealed class InferenceSession
 
             var fused = new OnnxNode { Name = mm2.Name + "/MatMulSoftmax", OpType = "MatMulSoftmax", Domain = Operators.FusedDomain };
             fused.Inputs.AddRange([mm.Inputs[0], mm.Inputs[1], mm2.Inputs[1]]);
+            fused.Inputs.Add(scalar ?? "");
             if (scalar is not null)
             {
-                fused.Inputs.Add(scalar);
                 fused.Attributes[Operators.FusedScaleOp] = new OnnxAttribute { Name = Operators.FusedScaleOp, S = scaleOp };
+            }
+
+            if (cond is not null)
+            {
+                fused.Inputs.AddRange([cond, fill!]);
             }
 
             fused.Attributes["axis"] = new OnnxAttribute { Name = "axis", I = softmax.Int("axis", -1) };
@@ -642,6 +666,11 @@ public sealed class InferenceSession
             if (scaleNode >= 0)
             {
                 removed[scaleNode] = true;
+            }
+
+            if (whereNode >= 0)
+            {
+                removed[whereNode] = true;
             }
 
             removed[at] = true;
