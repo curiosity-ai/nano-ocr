@@ -100,7 +100,7 @@ skill of the sibling port; the figures are in the README's *Speed* section.
 
 ## Publishing
 
-`.devops/azure-pipelines.yml`, on every push to `main` (no path filter): CalVer `yy.M.<buildId % 65536>` stamped on every
+`.devops/azure-pipelines.yml`, on every push to `main` (no path filter; `pr: none`, since every run publishes): CalVer `yy.M.<buildId % 65536>` stamped on every
 package via `/p:Version`, `windows-latest`, the .NET 11 SDK, the `nuget-curiosity-org` service connection. It packs
 `NanoOCR`, `NanoOCR.Models`, `NanoOCR.Cli` and `PicoOCR`, `PicoOCR.Cli`; both tools are RID-specific (`dotnet pack`
 writes a pointer package and one `<id>.<rid>` package per runtime), and the pipeline pushes everything else first and the
