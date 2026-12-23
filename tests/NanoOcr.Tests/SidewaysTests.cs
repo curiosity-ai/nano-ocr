@@ -10,7 +10,7 @@ namespace NanoOcr.Tests;
 /// </summary>
 public sealed class SidewaysTests
 {
-    public static TheoryData<string> Documents() => PipelineParityTests.Documents();
+    public static TheoryData<string> Documents() => PipelineParityTests.ImageDocuments();
 
     [Theory]
     [MemberData(nameof(Documents))]

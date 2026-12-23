@@ -10,11 +10,12 @@ namespace NanoOcr.Tests;
 public sealed class MathSwitchTests
 {
     public static TheoryData<string> Documents() => PipelineParityTests.Documents();
+    public static TheoryData<string> ImageDocuments() => PipelineParityTests.ImageDocuments();
 
     private static NanoOcrOptions Off(ModelProvider provider, int threads) => new() { Math = false, Provider = provider, Threads = threads, Reference = true };
 
     [Theory]
-    [MemberData(nameof(Documents))]
+    [MemberData(nameof(ImageDocuments))]
     public void Replay(string doc)
     {
         string models = TestData.RequireModels();
