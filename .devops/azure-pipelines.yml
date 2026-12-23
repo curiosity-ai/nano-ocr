@@ -3,7 +3,7 @@
 # 'nuget-curiosity-org' service connection.
 #
 # Packages:
-#   NanoOCR              src/NanoOcr              the C# port of Myna OCR (net10.0, net11.0)
+#   NanoOCR              src/NanoOcr              the C# port of Myna OCR (net11.0)
 #   NanoOCR.Models       src/NanoOcr.Models       the Myna OCR model folder (committed in src/NanoOcr.Models/Models) and
 #                                                 SLANet_plus embedded; depends on NanoOCR
 #   NanoOCR.Cli          src/NanoOcr.Cli          the nano-ocr .NET tool: a small pointer package ...
@@ -49,14 +49,6 @@ steps:
       $newTargetVersion = "$dottedDate.$modBuildID"
       Write-Host "##vso[task.setvariable variable=targetVersion;]$newTargetVersion"
       Write-Host "Updated targetVersion to '$newTargetVersion'"
-
-- task: UseDotNet@2
-  displayName: 'Use .NET 10.0 SDK'
-  inputs:
-    packageType: sdk
-    version: 10.x
-    includePreviewVersions: false
-    installationPath: $(Agent.ToolsDirectory)/dotnet
 
 - task: UseDotNet@2
   displayName: 'Use .NET 11.0 SDK'
