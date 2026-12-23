@@ -113,6 +113,11 @@ public class PipelineParityTests(ITestOutputHelper output)
         ComparePage(reference!.RootElement.GetProperty("page"), MathEngine.Value.Process(gray), "page_math (math)");
     }
 
+    // X-Ray.Pdf draws a PDF and PDFium drew the reference, so the models see slightly other pixels, and the glyphs of a standard font a
+    // file does not embed have a stand-in's outlines. Text, order, blocks and markdown are still held to be equal; a run's box may be
+    // this many points off, a line's box this many pixels and its confidence this much.
+    private const double PdfRunBox = 0.6, PdfBox = 5, PdfConf = 0.2;
+
     [Theory]
     [MemberData(nameof(Pdfs))]
     public void PdfMatches(string name)
@@ -122,6 +127,7 @@ public class PipelineParityTests(ITestOutputHelper output)
         JsonElement r = reference!.RootElement;
         Dictionary<string, Tensor> renders = Npz.Load(Path.Combine(TestData.Pipeline, name + ".npz"));
         string path = Path.Combine(TestData.Documents, name + ".pdf");
+        bool drawn = name != "scanned"; // the scan's page is one image at its own size: the same pixels, so the same everything
         using (PdfDocument doc = PdfDocument.Open(path))
         {
             JsonElement[] layers = r.GetProperty("layers").EnumerateArray().ToArray();
@@ -142,6 +148,7 @@ public class PipelineParityTests(ITestOutputHelper output)
                 }
 
                 output.WriteLine($"{name} page {i + 1}: render differs from pypdfium2's on {diff} of {render.Pixels.Length} pixels (worst {worst})");
+                Assert.True(drawn || diff == 0, $"the scan's render differs on {diff} pixels");
 
                 TextLayerResult tl = TextLayer.Read(page, page.Render(1.0), 1.0);
                 JsonElement layer = layers[i];
@@ -149,15 +156,19 @@ public class PipelineParityTests(ITestOutputHelper output)
                 Assert.Equal(layer.GetProperty("reason").GetString(), tl.Reason);
                 JsonElement[] runs = layer.GetProperty("runs").EnumerateArray().ToArray();
                 Assert.Equal(runs.Length, tl.Lines.Count);
+                double worstRun = 0;
                 for (int k = 0; k < runs.Length; k++)
                 {
                     Assert.Equal(runs[k].GetProperty("text").GetString(), tl.Lines[k].Text);
                     double[] bbox = runs[k].GetProperty("bbox").EnumerateArray().Select(e => e.GetDouble()).ToArray();
                     for (int c = 0; c < 4; c++)
                     {
-                        Assert.Equal(bbox[c], tl.Lines[k].BBox[c], 3);
+                        worstRun = Math.Max(worstRun, Math.Abs(bbox[c] - tl.Lines[k].BBox[c]));
                     }
                 }
+
+                output.WriteLine($"{name} page {i + 1}: {runs.Length} runs match, worst box difference {worstRun:0.###} pt");
+                Assert.True(worstRun <= PdfRunBox, $"run boxes differ by {worstRun} pt");
             }
         }
 
@@ -169,12 +180,12 @@ public class PipelineParityTests(ITestOutputHelper output)
             Assert.Equal(refPages.Length, pages.Count);
             for (int i = 0; i < pages.Count; i++)
             {
-                ComparePage(refPages[i], pages[i], $"{name} {key} page {i + 1}");
+                ComparePage(refPages[i], pages[i], $"{name} {key} page {i + 1}", drawn ? PdfBox : 0.1, drawn ? PdfConf : 2e-4, pdf: drawn);
             }
         }
     }
 
-    private void ComparePage(JsonElement expected, Page actual, string label)
+    private void ComparePage(JsonElement expected, Page actual, string label, double box = 0.1, double conf = 2e-4, bool pdf = false)
     {
         Assert.Equal(expected.GetProperty("source").GetString(), actual.Source);
         Assert.Equal(expected.GetProperty("rotation").GetInt32(), actual.Rotation);
@@ -182,17 +193,22 @@ public class PipelineParityTests(ITestOutputHelper output)
         Assert.Equal(expected.GetProperty("note").GetString(), actual.Note);
         JsonElement[] lines = expected.GetProperty("lines").EnumerateArray().ToArray();
         Assert.Equal(lines.Length, actual.Lines.Count);
+        // the cells of a table row are ordered by their tops, which the stand-in font can swap by a pixel
+        int[] wantOrder = RowOrder(lines.Select(l => l.GetProperty("box").EnumerateArray().Select(e => e.GetDouble()).ToArray()).ToList(), pdf);
+        int[] gotOrder = RowOrder(actual.Lines.Select(l => l.Box.Select(v => (double)v).ToArray()).ToList(), pdf);
         double worstBox = 0, worstConf = 0;
         for (int i = 0; i < lines.Length; i++)
         {
-            Assert.Equal(lines[i].GetProperty("text").GetString(), actual.Lines[i].Text);
-            double[] box = lines[i].GetProperty("box").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+            JsonElement line = lines[wantOrder[i]];
+            var got = actual.Lines[gotOrder[i]];
+            Assert.Equal(line.GetProperty("text").GetString(), got.Text);
+            double[] want = line.GetProperty("box").EnumerateArray().Select(e => e.GetDouble()).ToArray();
             for (int c = 0; c < 4; c++)
             {
-                worstBox = Math.Max(worstBox, Math.Abs(box[c] - actual.Lines[i].Box[c]));
+                worstBox = Math.Max(worstBox, Math.Abs(want[c] - got.Box[c]));
             }
 
-            worstConf = Math.Max(worstConf, Math.Abs(lines[i].GetProperty("conf").GetDouble() - actual.Lines[i].Conf));
+            worstConf = Math.Max(worstConf, Math.Abs(line.GetProperty("conf").GetDouble() - got.Conf));
         }
 
         Assert.Equal(expected.GetProperty("markdown").GetString(), actual.Markdown);
@@ -201,7 +217,16 @@ public class PipelineParityTests(ITestOutputHelper output)
         for (int i = 0; i < blocks.Length; i++)
         {
             Assert.Equal(blocks[i].GetProperty("label").GetString(), actual.Blocks[i].Label);
-            Assert.Equal(blocks[i].GetProperty("text").GetString(), actual.Blocks[i].Text);
+            string wantText = blocks[i].GetProperty("text").GetString()!, gotText = actual.Blocks[i].Text;
+            if (pdf && actual.Blocks[i].Label == "Table")
+            {
+                Assert.Equal(wantText.Split('\n').Order(StringComparer.Ordinal), gotText.Split('\n').Order(StringComparer.Ordinal));
+            }
+            else
+            {
+                Assert.Equal(wantText, gotText);
+            }
+
             double[] bbox = blocks[i].GetProperty("bbox").EnumerateArray().Select(e => e.GetDouble()).ToArray();
             for (int c = 0; c < 4; c++)
             {
@@ -210,7 +235,25 @@ public class PipelineParityTests(ITestOutputHelper output)
         }
 
         output.WriteLine($"{label}: {lines.Length} lines and {blocks.Length} blocks match; markdown identical; worst box difference {worstBox:0.###} px, worst confidence difference {worstConf:0.####}");
-        Assert.True(worstBox <= 0.1 + 1e-9, $"boxes differ by {worstBox} px");
-        Assert.True(worstConf <= 2e-4, $"confidences differ by {worstConf}");
+        Assert.True(worstBox <= box + 1e-9, $"boxes differ by {worstBox} px");
+        Assert.True(worstConf <= conf, $"confidences differ by {worstConf}");
+    }
+
+    /// <summary>The lines' places, those of consecutive lines side by side sorted from left to right when <paramref name="rows"/>.</summary>
+    private static int[] RowOrder(List<double[]> boxes, bool rows)
+    {
+        int[] order = Enumerable.Range(0, boxes.Count).ToArray();
+        for (int i = 0, j; rows && i < order.Length; i = j)
+        {
+            j = i + 1;
+            while (j < order.Length && Math.Min(boxes[i][3], boxes[j][3]) - Math.Max(boxes[i][1], boxes[j][1]) > (boxes[i][3] - boxes[i][1]) / 2)
+            {
+                j++;
+            }
+
+            Array.Sort(order, i, j - i, Comparer<int>.Create((a, b) => boxes[a][0].CompareTo(boxes[b][0])));
+        }
+
+        return order;
     }
 }

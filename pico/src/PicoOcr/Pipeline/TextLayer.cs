@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using NanoOcr.Pdf;
 using PicoOcr.Imaging;
 using PicoOcr.Pdf;
 
@@ -26,6 +27,8 @@ public static class TextLayer
 
     /// <summary>More runs without ink than this and the layer is not trusted.</summary>
     public const double MaxNoInkLineFrac = 0.03;
+
+    private const int Invisible = 3; // the text render mode that paints nothing
 
     /// <summary>Grey level below which a pixel counts as ink.</summary>
     public const int Dark = 160;
@@ -58,10 +61,12 @@ public static class TextLayer
     {
         const int S = 1000;
         int sw = (int)Py.Round(page.Width * S), sh = (int)Py.Round(page.Height * S);
-        (double X, double Y) Dev(double x, double y)
+        MatrixF m = MatrixF.From(page.Source.ToDevice(sw, sh));
+        (double X, double Y) Dev(float x, float y)
         {
-            Pdfium.FPDF_PageToDevice(page.Handle, 0, 0, sw, sh, 0, x, y, out int dx, out int dy);
-            return (dx / (double)S, dy / (double)S);
+            PointF p = m.Transform(new PointF(x, y));
+            // whole pixels, as PDFium maps a point
+            return (MathF.Round(p.X, MidpointRounding.AwayFromZero) / (double)S, MathF.Round(p.Y, MidpointRounding.AwayFromZero) / (double)S);
         }
 
         var o = Dev(0, 0);
@@ -77,70 +82,52 @@ public static class TextLayer
         var raw = new List<(double L, double B, double R, double T)>();
         var breaks = new List<int>();
         int nChars = 0, nRot = 0, nBad = 0;
-        double[] a;
-        lock (Pdfium.Lock)
+        double[] a = DeviceAffine(page);
+        var upright = new Dictionary<float, bool>();
+        var bad = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (TextChar ch in page.Source.Text.Chars)
         {
-            a = DeviceAffine(page);
-            IntPtr tp = Pdfium.FPDFText_LoadPage(page.Handle);
-            try
+            int u = ch.Unicode;
+            string c = (uint)u <= 0x10FFFF && !(u >= 0xD800 && u <= 0xDFFF) ? char.ConvertFromUtf32(u) : ((char)(u & 0xFFFF)).ToString();
+            if (c is "\r" or "\n")
             {
-                int n = Pdfium.FPDFText_CountChars(tp);
-                var upright = new Dictionary<float, bool>();
-                var bad = new Dictionary<string, int>(StringComparer.Ordinal);
-                for (int i = 0; i < n; i++)
+                breaks.Add(chars.Count);
+                continue;
+            }
+
+            if (c == "\x02")
+            {
+                c = "-";
+            }
+
+            if (!IsSpace(c))
+            {
+                nChars++;
+                if (!bad.TryGetValue(c, out int k))
                 {
-                    uint u = Pdfium.FPDFText_GetUnicode(tp, i);
-                    string c = u <= 0x10FFFF && !(u >= 0xD800 && u <= 0xDFFF) ? char.ConvertFromUtf32((int)u) : ((char)(u & 0xFFFF)).ToString();
-                    if (c is "\r" or "\n")
-                    {
-                        breaks.Add(chars.Count);
-                        continue;
-                    }
+                    k = bad[c] = BadCharCount(c);
+                }
 
-                    if (c == "\x02")
-                    {
-                        c = "-";
-                    }
+                nBad += k;
+                float angle = MathF.Atan2(ch.Matrix.C, ch.Matrix.A);
+                if (!upright.TryGetValue(angle, out bool up))
+                {
+                    double cx = Math.Cos(angle), cy = Math.Sin(angle);
+                    double d0 = (a[0] * cx) + (a[1] * cy);
+                    double d1 = (a[3] * cx) + (a[4] * cy);
+                    up = upright[angle] = !(d0 <= 0 || Math.Abs(d1) > 1e-3 * Math.Max(Math.Abs(d0), 1e-9));
+                }
 
-                    if (!IsSpace(c))
-                    {
-                        nChars++;
-                        if (!bad.TryGetValue(c, out int k))
-                        {
-                            k = bad[c] = BadCharCount(c);
-                        }
-
-                        nBad += k;
-                        float angle = Pdfium.FPDFText_GetCharAngle(tp, i);
-                        if (!upright.TryGetValue(angle, out bool up))
-                        {
-                            double cx = Math.Cos(angle), cy = Math.Sin(angle);
-                            double d0 = (a[0] * cx) + (a[1] * cy);
-                            double d1 = (a[3] * cx) + (a[4] * cy);
-                            up = upright[angle] = !(d0 <= 0 || Math.Abs(d1) > 1e-3 * Math.Max(Math.Abs(d0), 1e-9));
-                        }
-
-                        if (!up)
-                        {
-                            nRot++;
-                            breaks.Add(chars.Count);
-                            continue;
-                        }
-                    }
-
-                    chars.Add(c);
-                    if (!Pdfium.FPDFText_GetCharBox(tp, i, out double l, out double r, out double b, out double t))
-                    {
-                        throw new PdfException("Failed to get charbox.");
-                    }
-
-                    raw.Add((l, b, r, t));
+                if (!up)
+                {
+                    nRot++;
+                    breaks.Add(chars.Count);
+                    continue;
                 }
             }
-            finally
-            {
-                Pdfium.FPDFText_ClosePage(tp);
-            }
+
+            chars.Add(c);
+            raw.Add((ch.Box.Left, ch.Box.Bottom, ch.Box.Right, ch.Box.Top));
         }
 
         var stats = new Dictionary<string, double> { ["chars"] = nChars, ["rotated"] = nRot, ["bad"] = nBad };
@@ -212,35 +199,24 @@ public static class TextLayer
     {
         int n = 0, inv = 0;
 
-        void Walk(IntPtr parent, bool form, int level)
+        void Walk(List<PageObject> objects, int level)
         {
-            int count = form ? Pdfium.FPDFFormObj_CountObjects(parent) : Pdfium.FPDFPage_CountObjects(parent);
-            for (int i = 0; i < count; i++)
+            foreach (PageObject obj in objects)
             {
-                IntPtr obj = form ? Pdfium.FPDFFormObj_GetObject(parent, (uint)i) : Pdfium.FPDFPage_GetObject(parent, i);
-                if (obj == IntPtr.Zero)
-                {
-                    continue;
-                }
-
-                int type = Pdfium.FPDFPageObj_GetType(obj);
-                if (type == Pdfium.FPDF_PAGEOBJ_TEXT)
+                if (obj is TextObject text)
                 {
                     n++;
-                    inv += Pdfium.FPDFTextObj_GetTextRenderMode(obj) == Pdfium.FPDF_TEXTRENDERMODE_INVISIBLE ? 1 : 0;
+                    inv += text.RenderMode == Invisible ? 1 : 0;
                 }
 
-                if (type == Pdfium.FPDF_PAGEOBJ_FORM && level < 4 - 1)
+                if (obj is FormObject form && level < 4 - 1)
                 {
-                    Walk(obj, true, level + 1);
+                    Walk(form.Children, level + 1);
                 }
             }
         }
 
-        lock (Pdfium.Lock)
-        {
-            Walk(page.Handle, false, 0);
-        }
+        Walk(page.Source.Objects, 0);
 
         return n > 0 ? (double)inv / n : 0.0;
     }

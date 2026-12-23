@@ -1,45 +1,31 @@
-using System.Runtime.InteropServices;
+using NanoOcr.Pdf;
 using PicoOcr.Imaging;
 
 namespace PicoOcr.Pdf;
 
 /// <summary>The PDF cannot be opened: corrupt, not a PDF, or locked by a password.</summary>
-public sealed class PdfException(string message, bool needsPassword = false) : IOException(message)
+public sealed class PdfException(string message, bool needsPassword = false, Exception? innerException = null) : IOException(message, innerException)
 {
     /// <summary>Whether the failure was a missing or wrong password.</summary>
     public bool NeedsPassword { get; } = needsPassword;
 }
 
-/// <summary>An open PDF document (PDFium). Dispose to release it.</summary>
+/// <summary>An open PDF document (X-Ray.Pdf). Its pages may be read from several threads at once. Dispose to release it.</summary>
 public sealed class PdfDocument : IDisposable
 {
-    private readonly GCHandle _pin;
-    private IntPtr _doc;
+    private readonly XRay.Pdf.PdfDocument _doc;
+    private bool _disposed;
 
     private PdfDocument(byte[] bytes, string? password)
     {
-        Pdfium.EnsureInitialized();
-        _pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
-        lock (Pdfium.Lock)
-        {
-            _doc = Pdfium.FPDF_LoadMemDocument64(_pin.AddrOfPinnedObject(), (nuint)bytes.Length, password);
-            if (_doc == IntPtr.Zero)
-            {
-                uint err = Pdfium.FPDF_GetLastError();
-                _pin.Free();
-                throw err == Pdfium.FPDF_ERR_PASSWORD
-                    ? new PdfException("password-protected PDF (pass a password)", needsPassword: true)
-                    : new PdfException($"cannot open the PDF (pdfium error {err})");
-            }
-
-            PageCount = Pdfium.FPDF_GetPageCount(_doc);
-        }
+        _doc = PdfSource.Open(bytes, password, static (message, needsPassword, inner) => new PdfException(message, needsPassword, inner));
+        PageCount = _doc.Pages.Count;
     }
 
     /// <summary>Number of pages.</summary>
     public int PageCount { get; }
 
-    /// <summary>Opens a PDF from bytes.</summary>
+    /// <summary>Opens a PDF from bytes, which are not to be changed while the document is open.</summary>
     public static PdfDocument Open(byte[] bytes, string? password = null) => new(bytes, password);
 
     /// <summary>Opens a PDF file.</summary>
@@ -64,104 +50,58 @@ public sealed class PdfDocument : IDisposable
     /// <summary>Loads page <paramref name="index"/>.</summary>
     public PdfPage GetPage(int index)
     {
-        ObjectDisposedException.ThrowIf(_doc == IntPtr.Zero, this);
-        lock (Pdfium.Lock)
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if ((uint)index >= (uint)PageCount)
         {
-            IntPtr page = Pdfium.FPDF_LoadPage(_doc, index);
-            if (page == IntPtr.Zero)
-            {
-                throw new PdfException($"cannot load page {index + 1}");
-            }
-
-            return new PdfPage(page);
+            throw new PdfException($"cannot load page {index + 1}");
         }
+
+        return new PdfPage(_doc.Pages[index]);
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        if (_doc != IntPtr.Zero)
+        if (!_disposed)
         {
-            lock (Pdfium.Lock)
-            {
-                Pdfium.FPDF_CloseDocument(_doc);
-            }
-
-            _doc = IntPtr.Zero;
-            _pin.Free();
+            _disposed = true;
+            _doc.Dispose();
         }
     }
 }
 
-/// <summary>A loaded PDF page. Dispose to release it.</summary>
+/// <summary>A loaded PDF page. Dispose to release what was read of it.</summary>
 public sealed class PdfPage : IDisposable
 {
-    internal PdfPage(IntPtr handle)
-    {
-        Handle = handle;
-        lock (Pdfium.Lock)
-        {
-            Width = Pdfium.FPDF_GetPageWidthF(handle);
-            Height = Pdfium.FPDF_GetPageHeightF(handle);
-        }
-    }
+    // as the build of PDFium this library read PDFs with before (8100)
+    internal PdfPage(XRay.Pdf.PdfPage page) => Source = new PdfPageSource(page, tiesLeft: true);
 
-    internal IntPtr Handle { get; private set; }
+    /// <summary>The page's objects and text.</summary>
+    internal PdfPageSource Source { get; }
 
     /// <summary>Width in points (as rendered: rotation applied).</summary>
-    public float Width { get; }
+    public float Width => Source.Width;
 
     /// <summary>Height in points.</summary>
-    public float Height { get; }
+    public float Height => Source.Height;
 
     /// <summary>
     /// Renders the page in grayscale at <paramref name="scale"/> pixels per point, as pypdfium2's
-    /// <c>page.render(scale=scale, grayscale=True)</c> does: a white-filled 8-bit bitmap of
-    /// <c>ceil(size · scale)</c> pixels, <c>FPDF_GRAYSCALE | FPDF_ANNOT</c>.
+    /// <c>page.render(scale=scale, grayscale=True)</c> does: an 8-bit image of <c>ceil(size · scale)</c>
+    /// pixels, white where nothing is painted, with annotations and without form fields.
     /// </summary>
     public GrayImage Render(double scale)
     {
-        int w = (int)Math.Ceiling(Width * scale), h = (int)Math.Ceiling(Height * scale);
-        var image = new GrayImage(w, h);
-        lock (Pdfium.Lock)
+        if (!Source.TrySize(scale, out int w, out int h))
         {
-            IntPtr bitmap = Pdfium.FPDFBitmap_CreateEx(w, h, Pdfium.FPDFBitmap_Gray, IntPtr.Zero, 0);
-            if (bitmap == IntPtr.Zero)
-            {
-                throw new PdfException($"cannot allocate a {w}x{h} bitmap");
-            }
-
-            try
-            {
-                Pdfium.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xFFFFFFFF);
-                Pdfium.FPDF_RenderPageBitmap(bitmap, Handle, 0, 0, w, h, 0, Pdfium.FPDF_GRAYSCALE | Pdfium.FPDF_ANNOT);
-                IntPtr buffer = Pdfium.FPDFBitmap_GetBuffer(bitmap);
-                int stride = Pdfium.FPDFBitmap_GetStride(bitmap);
-                for (int y = 0; y < h; y++)
-                {
-                    Marshal.Copy(buffer + (y * stride), image.Pixels, y * w, w);
-                }
-            }
-            finally
-            {
-                Pdfium.FPDFBitmap_Destroy(bitmap);
-            }
+            throw new PdfException($"cannot render a {w}x{h} page");
         }
 
+        var image = new GrayImage(w, h);
+        Source.Render(image.Pixels, w, h);
         return image;
     }
 
     /// <inheritdoc />
-    public void Dispose()
-    {
-        if (Handle != IntPtr.Zero)
-        {
-            lock (Pdfium.Lock)
-            {
-                Pdfium.FPDF_ClosePage(Handle);
-            }
-
-            Handle = IntPtr.Zero;
-        }
-    }
+    public void Dispose() => Source.Release();
 }

@@ -3,7 +3,8 @@ Copyright (c) 2026 Curiosity GmbH
 
 This repository's root (everything outside pico/) is NanoOCR, licensed under the Apache License 2.0
 (LICENSE): the code and every model it ships, but for the part derived from PDFium (BSD-3-Clause, below). pico/ is PicoOCR, with its own LICENSE and NOTICE terms
-(pico/LICENSE for its code, pico/MODEL_LICENSE for its model weights); nothing below applies to it.
+(pico/LICENSE for its code, pico/MODEL_LICENSE for its model weights, pico/THIRD-PARTY-NOTICES.txt);
+nothing below applies to it but the sections on PDFium and X-Ray.Pdf.
 
 ======================================================================
 Myna OCR (the pipeline NanoOCR ports)
