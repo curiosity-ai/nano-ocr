@@ -1,14 +1,14 @@
 using NanoOcr.Core;
 using NanoOcr.Pipeline;
 using NanoOcr.Pdf;
-using P = NanoOcr.Pdf.Pdfium;
+using XRay.Pdf.Annotations;
 
 namespace NanoOcr;
 
 /// <summary>
-/// Python's <c>chars.shrike_raw</c> (<c>pdfpage._shrike_raw</c>): pdfium's per-character answers read by
+/// Python's <c>chars.shrike_raw</c> (<c>pdfpage._shrike_raw</c>): the text layer's characters as read by
 /// <see cref="PdfPage.LoadPage"/>, the page's link rectangles and its stroke walk, so the marks pass need not open the
-/// page again. Arrays are indexed by pdfium character (no surrogate joining).
+/// page again. Arrays are indexed by character of the text page, one per code point.
 /// </summary>
 public sealed class ShrikeRaw
 {
@@ -16,10 +16,10 @@ public sealed class ShrikeRaw
     public required double H { get; init; }
     public required uint[] Uni { get; init; }
     public required bool[] Tok { get; init; }
-    /// <summary>FPDFText_GetCharBox: (left, right, bottom, top).</summary>
+    /// <summary>The glyph's box in page points, y up: (left, right, bottom, top).</summary>
     public required double[][] Tb { get; init; }
     public required bool[] Lok { get; init; }
-    /// <summary>FPDFText_GetLooseCharBox: (left, bottom, right, top).</summary>
+    /// <summary>The font box: (left, bottom, right, top).</summary>
     public required double[][] Lb { get; init; }
     public required int[] Gen { get; init; }
     public required bool[] FillOk { get; init; }
@@ -31,7 +31,7 @@ public sealed class ShrikeRaw
 }
 
 /// <summary>
-/// Port of <c>shrike/extract.py</c>: words and candidate rules from one PDF page (pypdfium2 only). Coordinates are page
+/// Port of <c>shrike/extract.py</c>: words and candidate rules from one PDF page . Coordinates are page
 /// points with y going down.
 /// </summary>
 public static class ShrikeExtract
@@ -55,49 +55,19 @@ public static class ShrikeExtract
         public bool Gen;
     }
 
-    private static (int, int, int, int)? Rgba(bool ok, uint r, uint g, uint b, uint a) => ok ? ((int)r, (int)g, (int)b, (int)a) : null;
-
     /// <summary><c>_links</c>: rectangles of link annotations (page points, y down).</summary>
-    private static List<double[]> Links(IntPtr page, double H)
+    private static List<double[]> Links(Pdf.PdfPage page, double H)
     {
         var out_ = new List<double[]>();
-        int pos = 0;
-        while (P.FPDFLink_Enumerate(page, ref pos, out IntPtr link) != 0)
+        foreach (PdfAnnotation an in page.Annotations)
         {
-            if (P.FPDFLink_GetAnnotRect(link, out FsRectF r) != 0)
-            {
-                out_.Add([Math.Min((double)r.Left, r.Right), H - Math.Max((double)r.Top, r.Bottom),
-                    Math.Max((double)r.Left, r.Right), H - Math.Min((double)r.Top, r.Bottom)]);
-            }
+            if (an is not PdfLinkAnnotation) continue;
+            XRay.Pdf.PdfRectangle r = an.Rect;
+            out_.Add([(float)r.Left, H - (float)r.Top, (float)r.Right, H - (float)r.Bottom]);
         }
 
-        return out_;
-    }
-
-    /// <summary><c>_weblinks</c>: rectangles of web links found in the text.</summary>
-    private static List<double[]> WebLinks(IntPtr tp, double H)
-    {
-        var out_ = new List<double[]>();
-        IntPtr wl = P.FPDFLink_LoadWebLinks(tp);
-        if (wl == IntPtr.Zero) return out_;
-        try
-        {
-            int n = P.FPDFLink_CountWebLinks(wl);
-            for (int k = 0; k < n; k++)
-            {
-                int m = P.FPDFLink_CountRects(wl, k);
-                for (int j = 0; j < m; j++)
-                {
-                    if (P.FPDFLink_GetRect(wl, k, j, out double l, out double t, out double r, out double b) != 0)
-                        out_.Add([l, H - t, r, H - b]);
-                }
-            }
-        }
-        finally
-        {
-            P.FPDFLink_CloseWebLinks(wl);
-        }
-
+        // <c>_weblinks</c>: addresses written out in the text
+        foreach (RectF r in WebLinks.Find(page.Text)) out_.Add([r.Left, H - r.Top, r.Right, H - r.Bottom]);
         return out_;
     }
 
@@ -106,98 +76,73 @@ public static class ShrikeExtract
 
     /// <summary><c>_walk</c>: thin horizontal path / rect objects as candidate rules; with <paramref name="images"/> /
     /// <paramref name="invisible"/> also image boxes and invisible text object boxes.</summary>
-    internal static void Walk(IEnumerable<IntPtr> objs, double H, List<ShrikeRule> out_, int depth, List<double[]>? images, List<double[]>? invisible)
+    internal static void Walk(List<PageObject> objs, double H, List<ShrikeRule> out_, int depth, List<double[]> images, List<double[]> invisible)
     {
-        foreach (IntPtr o in objs)
+        foreach (PageObject o in objs)
         {
-            int t = P.FPDFPageObj_GetType(o);
-            if (t == P.FPDF_PAGEOBJ_FORM && depth < 6)
+            if (o is FormObject form)
             {
-                int n = P.FPDFFormObj_CountObjects(o);
-                if (FormCap != 0 && n > FormCap) continue;
-                var kids = new IntPtr[Math.Max(n, 0)];
-                for (int k = 0; k < n; k++) kids[k] = P.FPDFFormObj_GetObject(o, (uint)k);
-                Walk(kids, H, out_, depth + 1, images, invisible);
+                if (depth < 6 && form.Children.Count <= FormCap) Walk(form.Children, H, out_, depth + 1, images, invisible);
                 continue;
             }
 
-            if (t is not (P.FPDF_PAGEOBJ_PATH or P.FPDF_PAGEOBJ_IMAGE or P.FPDF_PAGEOBJ_TEXT)) continue;
-            if (P.FPDFPageObj_GetBounds(o, out float lf, out float bf, out float rf, out float tf) == 0) continue;
-            double l = lf, b = bf, r = rf, tp = tf;
-            if (t != P.FPDF_PAGEOBJ_PATH)
+            (double l, double b, double r, double tp) = (o.Rect.Left, o.Rect.Bottom, o.Rect.Right, o.Rect.Top);
+            if (o is not PathObject path)
             {
-                if (images is not null && invisible is not null)
-                {
-                    double[] box = [l, H - tp, r, H - b];
-                    if (t == P.FPDF_PAGEOBJ_IMAGE) images.Add(box);
-                    else if (P.FPDFTextObj_GetTextRenderMode(o) == P.FPDF_TEXTRENDERMODE_INVISIBLE) invisible.Add(box);
-                }
-
+                double[] box = [l, H - tp, r, H - b];
+                if (o is ImageObject) images.Add(box);
+                else if (o is TextObject { RenderMode: PdfPage.InvisibleMode }) invisible.Add(box);
                 continue;
             }
 
             double w = r - l, h = tp - b;
-            int fillMode = 0, stroke = 0;
-            P.FPDFPath_GetDrawMode(o, ref fillMode, ref stroke);
-            float sw = 0;
-            P.FPDFPageObj_GetStrokeWidth(o, ref sw);
-            double thick = PyMax(h, stroke != 0 ? sw : 0.0);
+            double thick = PyMax(h, path.Stroke ? path.LineWidth : 0.0);
             if (w < MinLen || thick > MaxThick || w < MinAspect * PyMax(thick, 0.1)) continue;
-            (int, int, int, int)? col = null;
-            if (stroke != 0)
-            {
-                bool ok = P.FPDFPageObj_GetStrokeColor(o, out uint cr, out uint cg, out uint cb, out uint ca) != 0;
-                col = Rgba(ok, cr, cg, cb, ca);
-            }
-
-            if (col is null || col.Value.Item4 == 0)
-            {
-                bool ok = P.FPDFPageObj_GetFillColor(o, out uint cr, out uint cg, out uint cb, out uint ca) != 0;
-                col = Rgba(ok, cr, cg, cb, ca);
-            }
-
-            if (col is not null && col.Value.Item4 == 0) continue;   // invisible
-            (int R, int G, int B, int _) = col ?? (0, 0, 0, 255);
+            (int color, int alpha) = path.Stroke && path.StrokeAlpha != 0 ? (path.StrokeColor, path.StrokeAlpha) : (path.FillColor, path.FillAlpha);
+            if (alpha == 0) continue;   // invisible
             double cy = H - (b + tp) / 2;
-            int dash = stroke != 0 && P.FPDFPageObj_GetDashCount(o) > 0 ? 1 : 0;
             out_.Add(new ShrikeRule
             {
-                X0 = l, X1 = r, Y0 = cy - thick / 2, Y1 = cy + thick / 2, Thick = thick, Color = (R, G, B),
-                Kind = stroke != 0 ? "path" : "rect", Dash = dash,
+                X0 = l, X1 = r, Y0 = cy - thick / 2, Y1 = cy + thick / 2, Thick = thick, Color = (color >> 16, (color >> 8) & 255, color & 255),
+                Kind = path.Stroke ? "path" : "rect", Dash = path.Stroke && path.Dashed ? 1 : 0,
             });
         }
     }
 
-    private static IEnumerable<IntPtr> PageObjects(IntPtr page)
+    /// <summary><c>pdfpage._shrike_raw</c>: what extract_page reads per character, the page's links and its stroke walk.</summary>
+    internal static ShrikeRaw Raw(Pdf.PdfPage page)
     {
-        int n = P.FPDFPage_CountObjects(page);
-        var a = new IntPtr[n];
-        for (int k = 0; k < n; k++) a[k] = P.FPDFPage_GetObject(page, k);
-        return a;
-    }
+        double H = page.Height;
+        List<TextChar> chars = page.Text.Chars;
+        int n = chars.Count;
+        var (uni, tb, lb, gen, ok, fillok, fill) = (new uint[n], new double[n][], new double[n][], new int[n], new bool[n], new bool[n], new int[n]);
+        for (int i = 0; i < n; i++)
+        {
+            TextChar c = chars[i];
+            RectF t = c.Box, l = TextPage.LooseBox(c);
+            uni[i] = (uint)c.Unicode;
+            ok[i] = true;
+            tb[i] = [t.Left, t.Right, t.Bottom, t.Top];
+            lb[i] = [l.Left, l.Bottom, l.Right, l.Top];
+            gen[i] = c.Type == TextCharType.Generated ? 1 : 0;
+            fillok[i] = c.Text is not null;
+            fill[i] = c.Text?.FillColor ?? 0;
+        }
 
-    /// <summary><c>pdfpage._shrike_raw</c>: what extract_page reads per character, the page's links and its stroke walk,
-    /// read on the page <see cref="PdfPage.LoadPage"/> already has open.</summary>
-    internal static ShrikeRaw RawFromPage(IntPtr page, IntPtr tp, double pageW, double pageH, uint[] uni, bool[] tok, double[][] tb,
-        bool[] lok, double[][] lb, int[] gen, bool[] fillok, int[] fill)
-    {
-        double H = pageH;
-        List<double[]> links = Links(page, H);
-        links.AddRange(WebLinks(tp, H));
         var rules = new List<ShrikeRule>();
         var images = new List<double[]>();
         var invisible = new List<double[]>();
-        Walk(PageObjects(page), H, rules, 0, images, invisible);
+        Walk(page.Objects, H, rules, 0, images, invisible);
         return new ShrikeRaw
         {
-            W = pageW, H = H, Uni = uni, Tok = tok, Tb = tb, Lok = lok, Lb = lb, Gen = gen, FillOk = fillok, Fill = fill,
-            Links = links, Rules = rules, ExtraImages = images, ExtraInvisible = invisible,
+            W = page.Width, H = H, Uni = uni, Tok = ok, Tb = tb, Lok = ok, Lb = lb, Gen = gen, FillOk = fillok, Fill = fill,
+            Links = Links(page, H), Rules = rules, ExtraImages = images, ExtraInvisible = invisible,
         };
     }
 
     private static string ChrOrEmpty(uint u) => u == 0 ? "" : u <= 0xFFFF ? ((char)u).ToString() : char.ConvertFromUtf32((int)u);
 
-    /// <summary><c>chars_from_raw</c>: the chars list and link rectangles extract_page builds, from pdfium answers
+    /// <summary><c>chars_from_raw</c>: the chars list and link rectangles extract_page builds, from answers
     /// already read.</summary>
     private static List<Ch> CharsFromRaw(ShrikeRaw raw)
     {
@@ -240,45 +185,7 @@ public static class ShrikeExtract
     public static ShrikePage ExtractPage(PdfDocument pdf, int index)
     {
         using Pdf.PdfPage page = pdf.GetPage(index);
-        lock (P.Lock)
-        {
-            double W = page.Width, H = page.Height;
-            IntPtr tp = P.FPDFText_LoadPage(page.Handle);
-            var chars = new List<Ch>();
-            List<double[]> links;
-            try
-            {
-                int n = P.FPDFText_CountChars(tp);
-                for (int i = 0; i < n; i++)
-                {
-                    uint u = P.FPDFText_GetUnicode(tp, i);
-                    double l = 0, r = 0, b = 0, t = 0;
-                    P.FPDFText_GetCharBox(tp, i, ref l, ref r, ref b, ref t);
-                    FsRectF lb = default;
-                    P.FPDFText_GetLooseCharBox(tp, i, ref lb);
-                    (int, int, int) color = P.FPDFText_GetFillColor(tp, i, out uint cr, out uint cg, out uint cb, out _) != 0
-                        ? ((int)cr, (int)cg, (int)cb) : (0, 0, 0);
-                    chars.Add(new Ch
-                    {
-                        U = u, C = ChrOrEmpty(u), X0 = l, X1 = r, Y0 = H - lb.Top, Y1 = H - lb.Bottom,
-                        Size = PyMax((double)lb.Top - lb.Bottom, 0.1), Color = color, Gen = P.FPDFText_IsGenerated(tp, i) != 0,
-                    });
-                }
-
-                links = Links(page.Handle, H);
-                links.AddRange(WebLinks(tp, H));
-            }
-            finally
-            {
-                P.FPDFText_ClosePage(tp);
-            }
-
-            var rules = new List<ShrikeRule>();
-            var images = new List<double[]>();
-            var invisible = new List<double[]>();
-            Walk(PageObjects(page.Handle), H, rules, 0, images, invisible);
-            return FinishPage(chars, links, rules, images, invisible, W, H);
-        }
+        return ExtractPage(Raw(page));
     }
 
     private static ShrikePage FinishPage(List<Ch> chars, List<double[]> links, List<ShrikeRule> rules, List<double[]> images,

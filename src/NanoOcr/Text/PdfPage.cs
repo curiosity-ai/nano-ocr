@@ -1,9 +1,10 @@
 using System.Text;
+using XRay.Pdf.Annotations;
+using XRay.Pdf.Graphics;
 using NanoOcr.Core;
 using NanoOcr.Pipeline;
 using NanoOcr.Imaging;
 using NanoOcr.Pdf;
-using P = NanoOcr.Pdf.Pdfium;
 
 namespace NanoOcr;
 
@@ -12,7 +13,7 @@ public sealed record Checkbox(double X0, double Y0, double X1, double Y1, bool? 
 
 /// <summary>
 /// Port of the dataclass <c>pdfpage.PdfPage</c>: a rendered PDF page and its text layer in the same pixel frame
-/// (named apart from the module class <see cref="PdfPage"/> and from <see cref="Pdf.PdfPage"/>, the pdfium page handle).
+/// (named apart from the module class <see cref="PdfPage"/> and from <see cref="Pdf.PdfPage"/>, an open page).
 /// </summary>
 public sealed class RenderedPage
 {
@@ -81,19 +82,22 @@ public static partial class PdfPage
 
     /// <summary>
     /// <c>pdfpage._affine</c>: the [2, 3] matrix taking PDF page points to pixels of a width x height render (rotate 0),
-    /// fitted from pdfium's own mapping of three points.
+    /// fitted from the pixels three points fall on, as Python does with pdfium's mapping (whole pixels: kept, since the
+    /// models' crops are cut in this frame).
     /// </summary>
-    internal static double[] Affine(IntPtr page, int width, int height)
+    internal static double[] Affine(Pdf.PdfPage page, int width, int height)
     {
-        Span<(double X, double Y)> src = [(0.0, 0.0), (1000.0, 0.0), (0.0, 1000.0)];
-        Span<int> dx = stackalloc int[3], dy = stackalloc int[3];
-        for (int k = 0; k < 3; k++)
+        Matrix m = page.ToDevice(width, height);
+        (int X, int Y) At(double x, double y)
         {
-            if (!P.FPDF_PageToDevice(page, 0, 0, width, height, 0, src[k].X, src[k].Y, out dx[k], out dy[k]))
-                throw new InvalidOperationException("FPDF_PageToDevice failed");
+            XRay.Pdf.Graphics.PathPoint p = m.Transform(x, y);
+            return ((int)Math.Round((float)p.X, MidpointRounding.AwayFromZero), (int)Math.Round((float)p.Y, MidpointRounding.AwayFromZero));
         }
 
-        return [(dx[1] - dx[0]) / 1000.0, (dx[2] - dx[0]) / 1000.0, dx[0], (dy[1] - dy[0]) / 1000.0, (dy[2] - dy[0]) / 1000.0, dy[0]];
+        (int x0, int y0) = At(0, 0);
+        (int x1, int y1) = At(1000, 0);
+        (int x2, int y2) = At(0, 1000);
+        return [(x1 - x0) / 1000.0, (x2 - x0) / 1000.0, x0, (y1 - y0) / 1000.0, (y2 - y0) / 1000.0, y0];
     }
 
     /// <summary><c>pdfpage._quarter</c>: a direction on the rendered page as quarter turns clockwise from
@@ -106,22 +110,21 @@ public static partial class PdfPage
         return off <= 10.0 ? q : -1;
     }
 
-    private readonly record struct PageObject(IntPtr Obj, int Kind, double[] Px, double[] Py);
-
-    // pdfpage._objects: (object, type, px, py) for each top-level page object of a kind (text, path, image) that has
-    // bounds; px / py the pixel coordinates of the bounding box's corners (l,b) (r,b) (l,t) (r,t)
-    private static List<PageObject> Objects(IntPtr page, double[] a)
+    private readonly record struct Placed(PageObject Obj, double[] Px, double[] Py)
     {
-        var objs = new List<PageObject>();
-        int n = P.FPDFPage_CountObjects(page);
-        for (int i = 0; i < n; i++)
+        public PageObjectKind Kind => Obj.Kind;
+    }
+
+    // pdfpage._objects: each top-level page object of a kind (text, path, image); px / py the pixel coordinates of the
+    // bounding box's corners (l,b) (r,b) (l,t) (r,t)
+    private static List<Placed> Objects(List<PageObject> page, double[] a)
+    {
+        var objs = new List<Placed>(page.Count);
+        foreach (PageObject o in page)
         {
-            IntPtr obj = P.FPDFPage_GetObject(page, i);
-            int kind = P.FPDFPageObj_GetType(obj);
-            if (kind is not (P.FPDF_PAGEOBJ_TEXT or P.FPDF_PAGEOBJ_PATH or P.FPDF_PAGEOBJ_IMAGE)) continue;
-            if (P.FPDFPageObj_GetBounds(obj, out float l, out float b, out float r, out float t) == 0) continue;
-            (double[] px, double[] py) = Corners(a, l, b, r, t);
-            objs.Add(new PageObject(obj, kind, px, py));
+            if (o is FormObject) continue;
+            (double[] px, double[] py) = Corners(a, o.Rect.Left, o.Rect.Bottom, o.Rect.Right, o.Rect.Top);
+            objs.Add(new Placed(o, px, py));
         }
 
         return objs;
@@ -147,106 +150,46 @@ public static partial class PdfPage
     private static double Max(List<double> v) => v.Max();
 
     /// <summary><c>pdfpage._invisible_rects</c>: boxes (pixels) of the text objects drawn in the invisible mode.</summary>
-    private static List<float[]> InvisibleRects(List<PageObject> objs)
+    private static List<float[]> InvisibleRects(List<Placed> objs)
     {
         var out_ = new List<float[]>();
-        foreach (PageObject o in objs)
+        foreach (Placed o in objs)
         {
-            if (o.Kind != P.FPDF_PAGEOBJ_TEXT || P.FPDFTextObj_GetTextRenderMode(o.Obj) != InvisibleMode) continue;
+            if (o.Obj is not TextObject { RenderMode: InvisibleMode }) continue;
             out_.Add([(float)Min(o.Px), (float)Min(o.Py), (float)Max(o.Px), (float)Max(o.Py)]);
         }
 
         return out_;
     }
 
-    // np.array([[m.a, m.c, m.e], [m.b, m.d, m.f], [0, 0, 1]])
-    private static double[,] Mat(FsMatrix m) => new double[,] { { m.A, m.C, m.E }, { m.B, m.D, m.F }, { 0, 0, 1 } };
-
-    private static double[,] MatMul(double[,] x, double[,] y)
-    {
-        var r = new double[3, 3];
-        for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++)
-            r[i, j] = x[i, 0] * y[0, j] + x[i, 1] * y[1, j] + x[i, 2] * y[2, j];
-        return r;
-    }
-
     /// <summary><c>pdfpage._nested_images</c>: image objects inside Form XObjects (corners in pixels).</summary>
-    private static List<(double[] Px, double[] Py)> NestedImages(IntPtr page, double[] a)
+    private static List<(double[] Px, double[] Py)> NestedImages(List<PageObject> page, double[] a)
     {
         var out_ = new List<(double[], double[])>();
+        foreach (PageObject o in page)
+            if (o is FormObject f) Walk(f, 1);
+        return out_;
 
-        void Walk(IntPtr obj, double[,] m, int depth)
+        void Walk(FormObject form, int depth)
         {
-            int n = P.FPDFFormObj_CountObjects(obj);
-            for (int k = 0; k < n; k++)
+            foreach (PageObject o in form.Children)
             {
-                IntPtr ch = P.FPDFFormObj_GetObject(obj, (uint)k);
-                int kind = P.FPDFPageObj_GetType(ch);
-                if (kind == P.FPDF_PAGEOBJ_FORM && depth < 6)
-                {
-                    if (P.FPDFPageObj_GetMatrix(ch, out FsMatrix fm) != 0) Walk(ch, MatMul(m, Mat(fm)), depth + 1);
-                    continue;
-                }
-
-                if (kind != P.FPDF_PAGEOBJ_IMAGE) continue;
-                if (P.FPDFPageObj_GetBounds(ch, out float l, out float b, out float r, out float t) == 0) continue;
-                double[] xs = [l, r, l, r], ys = [b, b, t, t];
-                var px = new double[4];
-                var py = new double[4];
-                for (int i = 0; i < 4; i++)
-                {
-                    double X = m[0, 0] * xs[i] + m[0, 1] * ys[i] + m[0, 2];
-                    double Y = m[1, 0] * xs[i] + m[1, 1] * ys[i] + m[1, 2];
-                    px[i] = a[0] * X + a[1] * Y + a[2];
-                    py[i] = a[3] * X + a[4] * Y + a[5];
-                }
-
-                out_.Add((px, py));
+                if (o is FormObject f && depth < 6) Walk(f, depth + 1);
+                else if (o is ImageObject) out_.Add(Corners(a, o.Rect.Left, o.Rect.Bottom, o.Rect.Right, o.Rect.Top));
             }
         }
-
-        int count = P.FPDFPage_CountObjects(page);
-        for (int i = 0; i < count; i++)
-        {
-            IntPtr obj = P.FPDFPage_GetObject(page, i);
-            if (P.FPDFPageObj_GetType(obj) != P.FPDF_PAGEOBJ_FORM) continue;
-            if (P.FPDFPageObj_GetMatrix(obj, out FsMatrix m) != 0) Walk(obj, Mat(m), 1);
-        }
-
-        return out_;
-    }
-
-    private static unsafe string AnnotStr(IntPtr a, string key)
-    {
-        nuint n = P.FPDFAnnot_GetStringValue(a, key, null, 0);
-        if (n <= 2) return "";
-        var buf = new ushort[(int)n / 2 + 1];
-        fixed (ushort* p = buf) P.FPDFAnnot_GetStringValue(a, key, p, n);
-        byte[] bytes = new byte[buf.Length * 2];
-        Buffer.BlockCopy(buf, 0, bytes, 0, bytes.Length);
-        return Encoding.Unicode.GetString(bytes, 0, (int)n - 2);
     }
 
     /// <summary><c>pdfpage._diagonal</c>: a path with at least one clearly diagonal segment.</summary>
-    private static bool Diagonal(IntPtr obj)
+    private static bool Diagonal(PathObject path)
     {
-        int n = P.FPDFPath_CountSegments(obj);
-        if (n < 2 || n > 64) return false;
-        var pts = new List<(int T, double X, double Y)>();
-        for (int k = 0; k < n; k++)
-        {
-            IntPtr seg = P.FPDFPath_GetPathSegment(obj, k);
-            if (seg == IntPtr.Zero || P.FPDFPathSegment_GetPoint(seg, out float x, out float y) == 0) return false;
-            pts.Add((P.FPDFPathSegment_GetType(seg), x, y));
-        }
-
+        List<Pdf.PathPoint> pts = path.Points;
+        if (pts.Count is < 2 or > 64) return false;
         for (int k = 0; k + 1 < pts.Count; k++)
         {
-            (_, double xa, double ya) = pts[k];
-            (int t1, double xb, double yb) = pts[k + 1];
-            if (t1 != P.FPDF_SEGMENT_LINETO) continue;
-            double dx = Math.Abs(xb - xa), dy = Math.Abs(yb - ya);
+            Pdf.PathPoint p = pts[k], q = pts[k + 1];
+            if (q.Kind != PathPointKind.Line) continue;
+            double dx = Math.Abs((double)q.X - p.X), dy = Math.Abs((double)q.Y - p.Y);
             double m = PyMax(PyMax(dx, dy), 1e-6);
             if (dx > 0.25 * m * 2 && dy > 0.25 * m * 2 && PyMax(dx, dy) > 1.0) return true;
         }
@@ -259,40 +202,29 @@ public static partial class PdfPage
     private static double PyMin(double a, double b) => b < a ? b : a;
 
     /// <summary><c>pdfpage._checkboxes</c>: check boxes in page pixels (widgets, then stroked squares).</summary>
-    private static List<Checkbox> Checkboxes(IntPtr page, double[] a, double scale, List<PageObject> objs)
+    private static List<Checkbox> Checkboxes(Pdf.PdfPage page, double[] a, double scale, List<Placed> objs)
     {
         var out_ = new List<Checkbox>();
-        int na = P.FPDFPage_GetAnnotCount(page);
-        for (int k = 0; k < na; k++)
+        foreach (PdfAnnotation an in page.Annotations)
         {
-            IntPtr an = P.FPDFPage_GetAnnot(page, k);
-            try
-            {
-                if (P.FPDFAnnot_GetSubtype(an) != P.FPDF_ANNOT_WIDGET || P.FPDFAnnot_HasKey(an, "AS") == 0) continue;
-                if (P.FPDFAnnot_GetRect(an, out FsRectF r) == 0) continue;
-                double w = Math.Abs((double)r.Right - r.Left), h = Math.Abs((double)r.Top - r.Bottom);
-                if (!(3 <= w && w <= 24 && 3 <= h && h <= 24 && 0.5 <= w / PyMax(h, 0.1) && w / PyMax(h, 0.1) <= 2.0)) continue;
-                (double[] px, double[] py) = Corners(a, r.Left, r.Bottom, r.Right, r.Top);
-                string s = AnnotStr(an, "AS");
-                out_.Add(new Checkbox(Min(px), Min(py), Max(px), Max(py), s is not ("" or "Off")));
-            }
-            finally
-            {
-                if (an != IntPtr.Zero) P.FPDFPage_CloseAnnot(an);
-            }
+            if (an is not PdfWidgetAnnotation || an.AppearanceState?.Value is not { } state) continue;
+            XRay.Pdf.PdfRectangle r = an.Rect;
+            double w = r.Width, h = r.Height;
+            if (!(3 <= w && w <= 24 && 3 <= h && h <= 24 && 0.5 <= w / PyMax(h, 0.1) && w / PyMax(h, 0.1) <= 2.0)) continue;
+            (double[] px, double[] py) = Corners(a, r.Left, r.Bottom, r.Right, r.Top);
+            out_.Add(new Checkbox(Min(px), Min(py), Max(px), Max(py), state is not ("" or "Off")));
         }
 
         int widgets = out_.Count;
-        var paths = new List<(IntPtr Obj, double X0, double Y0, double X1, double Y1)>();
-        foreach (PageObject o in objs)
-            if (o.Kind == P.FPDF_PAGEOBJ_PATH) paths.Add((o.Obj, Min(o.Px), Min(o.Py), Max(o.Px), Max(o.Py)));
+        var paths = new List<(PathObject Obj, double X0, double Y0, double X1, double Y1)>();
+        foreach (Placed o in objs)
+            if (o.Obj is PathObject path) paths.Add((path, Min(o.Px), Min(o.Py), Max(o.Px), Max(o.Py)));
         double lo = 4.5 * scale, hi = 18.0 * scale;
-        foreach ((IntPtr obj, double x0, double y0, double x1, double y1) in paths)
+        foreach ((PathObject obj, double x0, double y0, double x1, double y1) in paths)
         {
             double w = x1 - x0, h = y1 - y0;
             if (!(lo <= w && w <= hi && lo <= h && h <= hi && 0.75 <= w / PyMax(h, 0.1) && w / PyMax(h, 0.1) <= 1.33)) continue;
-            int fm = 0, st = 0;
-            if (P.FPDFPath_GetDrawMode(obj, ref fm, ref st) == 0 || st == 0) continue;
+            if (!obj.Stroke) continue;
             bool Covered(int from, int to)
             {
                 for (int i = from; i < to; i++)
@@ -306,7 +238,7 @@ public static partial class PdfPage
 
             if (Covered(0, widgets)) continue;
             bool inner = false;
-            foreach ((IntPtr o, double q0, double r0, double q2, double r2) in paths)
+            foreach ((PathObject o, double q0, double r0, double q2, double r2) in paths)
             {
                 if (o != obj && q0 > x0 + 0.5 && q2 < x1 - 0.5 && r0 > y0 + 0.5 && r2 < y1 - 0.5
                     && (q2 - q0) > 0.3 * w && (r2 - r0) > 0.3 * h && Diagonal(o))
@@ -350,14 +282,14 @@ public static partial class PdfPage
 
     /// <summary><c>pdfpage._images</c>: the share of the page image objects cover (a 64 x 64 grid), their union box and
     /// each one's box.</summary>
-    private static (double Area, double[]? Box) Images(IntPtr page, double[] a, int w, int h, List<double[]>? boxes,
-        Chars? chars, List<PageObject> all)
+    private static (double Area, double[]? Box) Images(List<PageObject> page, double[] a, int w, int h, List<double[]>? boxes,
+        Chars? chars, List<Placed> all)
     {
         var grid = new bool[64 * 64];
         double[]? box = null;
         var objs = new List<(double[] Px, double[] Py)>();
-        foreach (PageObject o in all)
-            if (o.Kind == P.FPDF_PAGEOBJ_IMAGE) objs.Add((o.Px, o.Py));
+        foreach (Placed o in all)
+            if (o.Kind == PageObjectKind.Image) objs.Add((o.Px, o.Py));
         List<(double[] Px, double[] Py)> nest = NestedImages(page, a);
         if (nest.Count > 0)
         {
@@ -391,16 +323,16 @@ public static partial class PdfPage
     }
 
     /// <summary><c>pdfpage._rules</c>: thin path (or tiny image) objects as pixel boxes with their fill colours.</summary>
-    private static (float[][] H, int[] HF, float[][] V, int[] VF) Rules(double[] a, List<PageObject> objs)
+    private static (float[][] H, int[] HF, float[][] V, int[] VF) Rules(double[] a, List<Placed> objs)
     {
         var hb = new List<float[]>();
         var hf = new List<int>();
         var vb = new List<float[]>();
         var vf = new List<int>();
         double sc = PyMathFn.Hypot(a[0], a[3]);
-        foreach (PageObject o in objs)
+        foreach (Placed o in objs)
         {
-            if (o.Kind is not (P.FPDF_PAGEOBJ_PATH or P.FPDF_PAGEOBJ_IMAGE)) continue;
+            if (o.Kind is not (PageObjectKind.Path or PageObjectKind.Image)) continue;
             double w = (Max(o.Px) - Min(o.Px)) / sc, h = (Max(o.Py) - Min(o.Py)) / sc;
             List<float[]> boxes;
             List<int> fills;
@@ -420,10 +352,7 @@ public static partial class PdfPage
             }
 
             boxes.Add([(float)Min(o.Px), (float)Min(o.Py), (float)Max(o.Px), (float)Max(o.Py)]);
-            if (o.Kind == P.FPDF_PAGEOBJ_IMAGE) fills.Add(-1);
-            else if (P.FPDFPageObj_GetFillColor(o.Obj, out uint r, out uint g, out uint b, out _) != 0) fills.Add((int)((r << 16) | (g << 8) | b));
-            else if (P.FPDFPageObj_GetStrokeColor(o.Obj, out r, out g, out b, out _) != 0) fills.Add((int)((r << 16) | (g << 8) | b));
-            else fills.Add(-1);
+            fills.Add(o.Obj is PathObject path ? path.FillColor : -1);
         }
 
         return (hb.ToArray(), hf.ToArray(), vb.ToArray(), vf.ToArray());
@@ -552,85 +481,21 @@ public static partial class PdfPage
     }
 
     /// <summary><c>pdfpage._font_name</c>: the base name without a subset prefix ("ABCDEF+").</summary>
-    internal static string FontName(ReadOnlySpan<byte> raw)
+    internal static string FontName(string s)
     {
-        string s = Encoding.Latin1.GetString(raw);
         if (s.Length > 7 && s[6] == '+' && PyUnicode.IsUpper(s[..6]) && PyUnicode.IsAlpha(s[..6])) s = s[7..];
         return s;
     }
 
     /// <summary>
     /// <c>pdfpage.read_chars</c> (the per-character path <c>_Answers._pdfium</c> + the loop + <c>_finish_chars</c>): the
-    /// text page's characters in the pixel frame of <paramref name="a"/>. <paramref name="keepShrikeRaw"/>: keep pdfium's raw
-    /// answers for the marks pass when not null (<c>_shrike_raw</c>).
+    /// text page's characters in the pixel frame of <paramref name="a"/>. <paramref name="keepShrikeRaw"/>: keep the raw answers
+    /// for the marks pass (<c>_shrike_raw</c>).
     /// </summary>
-    internal static unsafe Chars ReadChars(IntPtr page, double[] a, bool keepShrikeRaw = false, double pageW = 0, double pageH = 0)
+    internal static Chars ReadChars(Pdf.PdfPage page, double[] a, bool keepShrikeRaw = false)
     {
-        IntPtr tp = P.FPDFText_LoadPage(page);
-        int n = P.FPDFText_CountChars(tp);
-        var uni = new uint[n];
-        var maperr = new int[n];
-        var tok = new bool[n];
-        var tb = new double[n][];
-        var lok = new bool[n];
-        var lb = new double[n][];
-        var fs = new double[n];
-        var mok = new bool[n];
-        var mt = new double[n][];
-        var ang = new double[n];
-        var ook = new bool[n];
-        var org = new double[n][];
-        var gen = new int[n];
-        var wt = new int[n];
-        var font = new string?[n];
-        var ffl = new int[n];
-        var fillok = new bool[n];
-        var fill = new int[n];
-        ShrikeRaw? raw = null;
-        var fontCache = new Dictionary<string, string>();
-        try
-        {
-            byte* fbuf = stackalloc byte[256];   // one buffer for all, as Python's ctypes buffer
-            new Span<byte>(fbuf, 256).Clear();
-            for (int i = 0; i < n; i++)
-            {
-                uni[i] = P.FPDFText_GetUnicode(tp, i);
-                maperr[i] = P.FPDFText_HasUnicodeMapError(tp, i);
-                double l = 0, r = 0, b = 0, t = 0;
-                tok[i] = P.FPDFText_GetCharBox(tp, i, ref l, ref r, ref b, ref t) != 0;
-                tb[i] = [l, r, b, t];
-                FsRectF rect = default;
-                lok[i] = P.FPDFText_GetLooseCharBox(tp, i, ref rect) != 0;
-                lb[i] = [rect.Left, rect.Bottom, rect.Right, rect.Top];
-                fs[i] = P.FPDFText_GetFontSize(tp, i);
-                mok[i] = P.FPDFText_GetMatrix(tp, i, out FsMatrix m) != 0;
-                mt[i] = [m.A, m.B, m.C, m.D];
-                ang[i] = mok[i] ? 0.0 : P.FPDFText_GetCharAngle(tp, i);
-                ook[i] = P.FPDFText_GetCharOrigin(tp, i, out double ox, out double oy) != 0;
-                org[i] = [ox, oy];
-                gen[i] = P.FPDFText_IsGenerated(tp, i);
-                wt[i] = P.FPDFText_GetFontWeight(tp, i);
-                int fflag = 0;
-                if (P.FPDFText_GetFontInfo(tp, i, fbuf, 256, &fflag) != 0)
-                {
-                    var span = new ReadOnlySpan<byte>(fbuf, 256);
-                    int z = span.IndexOf((byte)0);
-                    font[i] = Encoding.Latin1.GetString(z < 0 ? span : span[..z]);
-                }
-
-                ffl[i] = fflag;
-                fillok[i] = P.FPDFText_GetFillColor(tp, i, out uint cr, out uint cg, out uint cb, out _) != 0;
-                fill[i] = (int)((cr << 16) | (cg << 8) | cb);
-            }
-
-            if (keepShrikeRaw)
-                raw = ShrikeExtract.RawFromPage(page, tp, pageW, pageH, uni, tok, tb, lok, lb, gen, fillok, fill);
-        }
-        finally
-        {
-            P.FPDFText_ClosePage(tp);
-        }
-
+        List<TextChar> chars = page.Text.Chars;
+        int n = chars.Count;
         var texts = new List<string>(n);
         var loose = new List<double[]>(n);
         var tight = new List<double[]>(n);
@@ -644,87 +509,54 @@ public static partial class PdfPage
         var fills = new List<int>(n);
         int unmapped = 0;
         var umIdx = new List<int>();
-        bool skip = false;
-        for (int i = 0; i < n; i++)
+        var fontNames = new Dictionary<string, string>();
+        foreach (TextChar ch in chars)
         {
-            if (skip)
-            {
-                skip = false;
-                continue;
-            }
-
-            long u = uni[i];
-            if (u is >= 0xD800 and <= 0xDBFF && i + 1 < n)
-            {
-                long u2 = uni[i + 1];
-                if (u2 is >= 0xDC00 and <= 0xDFFF)
-                {
-                    u = 0x10000 + ((u - 0xD800) << 10) + (u2 - 0xDC00);
-                    skip = true;
-                }
-            }
-
-            string c = u is >= 0 and <= 0x10FFFF && u is not (>= 0xD800 and <= 0xDFFF) ? char.ConvertFromUtf32((int)u) : "\ufffd";
+            int u = ch.Unicode;
+            string c = u is >= 0 and <= 0x10FFFF && u is not (>= 0xD800 and <= 0xDFFF) ? char.ConvertFromUtf32(u) : "\ufffd";
             if (c == "\x02") c = "\u00ad";
-            if (maperr[i] == 1)
+            if (ch.Type == TextCharType.NotUnicode)
             {
                 unmapped++;
                 umIdx.Add(texts.Count);
             }
 
-            double[]? tbox = tok[i] ? [tb[i][0], tb[i][2], tb[i][1], tb[i][3]] : null;
-            double[]? lbox = lok[i] ? (double[])lb[i].Clone() : tbox;
-            if (tbox is null && lbox is null) tbox = lbox = [0.0, 0.0, 0.0, 0.0];
-            tbox ??= lbox;
-            lbox ??= tbox;
-            double vx, vy, ux, uy;
-            if (mok[i])
-            {
-                (vx, vy, ux, uy) = (mt[i][0], mt[i][1], mt[i][2], mt[i][3]);
-            }
-            else
-            {
-                double an = ang[i];
-                (vx, vy) = an >= 0 ? (Math.Cos(an), Math.Sin(an)) : (1.0, 0.0);
-                (ux, uy) = (-vy, vx);
-            }
-
+            RectF tb = ch.Box, lb = TextPage.LooseBox(ch);
+            (double vx, double vy, double ux, double uy) = (ch.Matrix.A, ch.Matrix.B, ch.Matrix.C, ch.Matrix.D);
             double px = a[0] * vx + a[1] * vy;
             double py = a[3] * vx + a[4] * vy;
             double upx = a[0] * ux + a[1] * uy;
             double upy = a[3] * ux + a[4] * uy;
-            double[]? o = ook[i] ? [a[0] * org[i][0] + a[1] * org[i][1] + a[2], a[3] * org[i][0] + a[4] * org[i][1] + a[5]] : null;
+            (double ox, double oy) = (ch.Origin.X, ch.Origin.Y);
+            double[] o = [a[0] * ox + a[1] * oy + a[2], a[3] * ox + a[4] * oy + a[5]];
             int c0 = char.ConvertToUtf32(c, 0);
             if (c0 is >= 0x2E80 and <= 0x2FDF) c = RadToHan(c);
             texts.Add(c);
-            tight.Add(tbox!);
-            loose.Add(lbox!);
+            tight.Add([tb.Left, tb.Bottom, tb.Right, tb.Top]);
+            loose.Add([lb.Left, lb.Bottom, lb.Right, lb.Top]);
             quarter.Add((sbyte)Quarter(px, py));
-            sizes.Add(fs[i] > 0 ? fs[i] * PyMathFn.Hypot(upx, upy) : 0.0);
+            sizes.Add(ch.FontSize > 0 ? ch.FontSize * PyMathFn.Hypot(upx, upy) : 0.0);
             origins.Add(o);
-            gens.Add(gen[i] == 1);
-            weight.Add((short)wt[i]);
-            fonts.Add(font[i] is { } f ? FontNameCached(f) : "");
-            flags.Add(ffl[i]);
-            fills.Add(fillok[i] ? fill[i] : -1);
-
-            string FontNameCached(string f)
-            {
-                if (!fontCache.TryGetValue(f, out string? name)) fontCache[f] = name = FontName(Encoding.Latin1.GetBytes(f));
-                return name;
-            }
+            gens.Add(ch.Type == TextCharType.Generated);
+            FontFacts? font = ch.Text?.Font;
+            weight.Add((short)(font?.Weight ?? -1));
+            string name = "";
+            if (font is not null && !fontNames.TryGetValue(font.Name, out name!)) fontNames[font.Name] = name = FontName(font.Name);
+            fonts.Add(name);
+            flags.Add(font?.Flags ?? 0);
+            fills.Add(ch.Text?.FillColor ?? -1);
         }
 
-        Chars chars = FinishChars(a, texts, loose, tight, quarter, gens, weight, sizes, origins, fonts, flags, fills, unmapped);
+        Chars result = FinishChars(a, texts, loose, tight, quarter, gens, weight, sizes, origins, fonts, flags, fills, unmapped);
         int um = 0;
         foreach (int k in umIdx)
             if (k < fonts.Count && MathFont.IsMatch(fonts[k])) um++;
-        chars.UnmappedMath = um;
-        chars.ShrikeRaw = raw;
-        return chars;
+        result.UnmappedMath = um;
+        if (keepShrikeRaw) result.ShrikeRaw = ShrikeExtract.Raw(page);
+        return result;
     }
 
-    /// <summary><c>pdfpage._finish_chars</c>: boxes to pixels, sizes where pdfium has none, the font box rebuilt from the
+    /// <summary><c>pdfpage._finish_chars</c>: boxes to pixels, sizes where the font has none, the font box rebuilt from the
     /// baseline origin.</summary>
     private static Chars FinishChars(double[] a, List<string> texts, List<double[]> loose, List<double[]> tight,
         List<sbyte> quarter, List<bool> gen, List<short> weight, List<double> sizes, List<double[]?> origins, List<string> fonts,
@@ -837,87 +669,83 @@ public static partial class PdfPage
     /// <summary>
     /// <c>pdfpage.load_page(pdf, index, dpi, render)</c>: render the page to grayscale and read its text layer, both in
     /// the pixel frame of the rendered page (its /Rotate applied). <paramref name="render"/> false: no image (gray is
-    /// 1 x 1) and no drawn check. <paramref name="keepShrikeRaw"/>: keep pdfium's raw per-character answers in
+    /// 1 x 1) and no drawn check. <paramref name="keepShrikeRaw"/>: keep the raw per-character answers in
     /// <see cref="Chars.ShrikeRaw"/> for the marks pass (Python does so only with its native helper library built;
     /// without it, as in the reference environment, the marks pass re-reads the page).
     /// </summary>
     public static RenderedPage LoadPage(PdfDocument pdf, int index, double dpi = 200.0, bool render = true, bool keepShrikeRaw = false)
     {
         using Pdf.PdfPage page = pdf.GetPage(index);
-        lock (P.Lock)
+        double wPt = page.Width, hPt = page.Height;   // as displayed (rotation applied)
+        double scale = dpi / 72.0;
+        scale = Math.Min(scale, Math.Sqrt(MaxPixels / Math.Max(wPt * hPt, 1.0)));
+        GrayImage gray;
+        int W, H;
+        if (render)
         {
-            double wPt = page.Width, hPt = page.Height;   // as displayed (rotation applied)
-            double scale = dpi / 72.0;
-            scale = Math.Min(scale, Math.Sqrt(MaxPixels / Math.Max(wPt * hPt, 1.0)));
-            GrayImage gray;
-            int W, H;
-            if (render)
-            {
-                gray = page.Render(scale);
-                (H, W) = (gray.Height, gray.Width);
-            }
-            else
-            {
-                W = (int)Math.Ceiling(wPt * scale);
-                H = (int)Math.Ceiling(hPt * scale);
-                gray = new GrayImage(1, 1, [255]);
-            }
+            gray = page.Render(scale);
+            (H, W) = (gray.Height, gray.Width);
+        }
+        else
+        {
+            W = (int)Math.Ceiling(wPt * scale);
+            H = (int)Math.Ceiling(hPt * scale);
+            gray = new GrayImage(1, 1, [255]);
+        }
 
-            IntPtr h = page.Handle;
-            double[] a = Affine(h, W, H);
-            Chars chars = ReadChars(h, a, keepShrikeRaw, wPt, hPt);
-            List<PageObject> objs = Objects(h, a);
-            if (render && chars.Count > 0)
+        double[] a = Affine(page, W, H);
+        Chars chars = ReadChars(page, a, keepShrikeRaw);
+        List<Placed> objs = Objects(page.Objects, a);
+        if (render && chars.Count > 0)
+        {
+            bool[] drawn = Drawn(gray, chars);
+            if (drawn.Contains(false))
             {
-                bool[] drawn = Drawn(gray, chars);
-                if (drawn.Contains(false))
+                // BLANK_TRUST: the page rendered blank while the layer holds plenty of text
+                int ns = 0, nsDrawn = 0;
+                for (int i = 0; i < chars.Count; i++)
                 {
-                    // BLANK_TRUST: pdfium rendered the page blank while the layer holds plenty of text
-                    int ns = 0, nsDrawn = 0;
-                    for (int i = 0; i < chars.Count; i++)
-                    {
-                        if (PyUnicode.IsSpace(chars.Text[i]) && chars.Text[i].Length > 0) continue;
-                        ns++;
-                        if (drawn[i]) nsDrawn++;
-                    }
-
-                    if (ns >= 100 && (double)nsDrawn / ns < 0.05)
-                    {
-                        long dark = 0;
-                        foreach (byte v in gray.Pixels.AsSpan(0, gray.Width * gray.Height)) if (v < 200) dark++;
-                        if ((double)dark / ((long)gray.Width * gray.Height) < 0.0005) Array.Fill(drawn, true);
-                    }
+                    if (PyUnicode.IsSpace(chars.Text[i]) && chars.Text[i].Length > 0) continue;
+                    ns++;
+                    if (drawn[i]) nsDrawn++;
                 }
 
-                for (int i = 0; i < chars.Count; i++) chars.Invisible[i] |= !drawn[i];
-                List<float[]> inv = InvisibleRects(objs);
-                if (inv.Count > 0)
+                if (ns >= 100 && (double)nsDrawn / ns < 0.05)
                 {
-                    for (int i = 0; i < chars.Count; i++)
+                    long dark = 0;
+                    foreach (byte v in gray.Pixels.AsSpan(0, gray.Width * gray.Height)) if (v < 200) dark++;
+                    if ((double)dark / ((long)gray.Width * gray.Height) < 0.0005) Array.Fill(drawn, true);
+                }
+            }
+
+            for (int i = 0; i < chars.Count; i++) chars.Invisible[i] |= !drawn[i];
+            List<float[]> inv = InvisibleRects(objs);
+            if (inv.Count > 0)
+            {
+                for (int i = 0; i < chars.Count; i++)
+                {
+                    float cx = (chars.Tight[i][0] + chars.Tight[i][2]) / 2, cy = (chars.Tight[i][1] + chars.Tight[i][3]) / 2;
+                    foreach (float[] r in inv)
                     {
-                        float cx = (chars.Tight[i][0] + chars.Tight[i][2]) / 2, cy = (chars.Tight[i][1] + chars.Tight[i][3]) / 2;
-                        foreach (float[] r in inv)
+                        if (r[0] <= cx && cx <= r[2] && r[1] <= cy && cy <= r[3])
                         {
-                            if (r[0] <= cx && cx <= r[2] && r[1] <= cy && cy <= r[3])
-                            {
-                                chars.Invisible[i] = true;
-                                break;
-                            }
+                            chars.Invisible[i] = true;
+                            break;
                         }
                     }
                 }
             }
-
-            (float[][] rules, int[] ruleFill, float[][] vrules, int[] vruleFill) = Rules(a, objs);
-            var ib = new List<double[]>();
-            (double imageArea, double[]? imageBox) = Images(h, a, W, H, ib, render ? chars : null, objs);
-            List<Checkbox> cbs = Checkboxes(h, a, scale, objs);
-            return new RenderedPage
-            {
-                Gray = gray, Scale = scale, Chars = chars, Rotation = page.Rotation, ImageArea = imageArea, ImageBox = imageBox,
-                ImageBoxes = ib, Rules = rules, RuleFill = ruleFill, VRules = vrules, VRuleFill = vruleFill, Checkboxes = cbs,
-                PageSize = (wPt, hPt),
-            };
         }
+
+        (float[][] rules, int[] ruleFill, float[][] vrules, int[] vruleFill) = Rules(a, objs);
+        var ib = new List<double[]>();
+        (double imageArea, double[]? imageBox) = Images(page.Objects, a, W, H, ib, render ? chars : null, objs);
+        List<Checkbox> cbs = Checkboxes(page, a, scale, objs);
+        return new RenderedPage
+        {
+            Gray = gray, Scale = scale, Chars = chars, Rotation = page.Rotation, ImageArea = imageArea, ImageBox = imageBox,
+            ImageBoxes = ib, Rules = rules, RuleFill = ruleFill, VRules = vrules, VRuleFill = vruleFill, Checkboxes = cbs,
+            PageSize = (wPt, hPt),
+        };
     }
 }

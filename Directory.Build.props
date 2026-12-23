@@ -8,6 +8,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <TieredPGO>true</TieredPGO>
     <NoWarn>$(NoWarn);SYSLIB1045</NoWarn>
+    <!-- the PDF engine (curiosity-ai/x-ray-others): the one place that names its version -->
+    <XRayPdfVersion Condition="'$(XRayPdfVersion)' == ''">26.12.9842</XRayPdfVersion>
   </PropertyGroup>
   <PropertyGroup>
     <Version>0.1.0</Version>

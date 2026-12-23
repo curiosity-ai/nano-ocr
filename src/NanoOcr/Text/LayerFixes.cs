@@ -44,7 +44,7 @@ public static class LayerFixes
         ["\u00b4"] = "\u0301", ["\u00a8"] = "\u0308", ["\u02c6"] = "\u0302", ["\u02dc"] = "\u0303", ["\u00b8"] = "\u0327",
         ["\u02da"] = "\u030a", ["\u02c7"] = "\u030c", ["\u02d8"] = "\u0306", ["\u00af"] = "\u0304", ["\u02d9"] = "\u0307",
     };
-    /// <summary><c>_CMEX_WS</c>: CMEX big delimiters at codes pdfium returns as whitespace.</summary>
+    /// <summary><c>_CMEX_WS</c>: CMEX big delimiters at codes the text layer returns as whitespace.</summary>
     private static readonly Dictionary<string, string> CmexWs = new()
     {
         ["\t"] = "}", ["\n"] = "\u27e8", ["\x0b"] = "\u27e9", ["\x0c"] = "|", ["\r"] = "\u2016", ["\x1c"] = "\u27e8",
@@ -455,7 +455,7 @@ public static class LayerFixes
     private static float NpMax(float a, float b) => float.IsNaN(a) || float.IsNaN(b) ? float.NaN : Math.Max(a, b);
 
     /// <summary>
-    /// <c>pipeline._cmex_delimiters</c>: CMEX big delimiters at codes pdfium returns as whitespace get the character they
+    /// <c>pipeline._cmex_delimiters</c>: CMEX big delimiters at codes the text layer returns as whitespace get the character they
     /// draw; a stack of extension pieces becomes one glyph over their union (the other pieces made invisible).
     /// </summary>
     public static void CmexDelimiters(Chars ch)
@@ -579,7 +579,7 @@ public static class LayerFixes
     }
 
     /// <summary>
-    /// <c>pipeline._ink_artefact_spaces</c>: spaces pdfium generated between two Brahmic letters of one line where the
+    /// <c>pipeline._ink_artefact_spaces</c>: spaces the text layer put in between two Brahmic letters of one line where the
     /// rendered page shows no word gap (the blank-column run nearest the space is narrower than INK_SPACE x the size).
     /// </summary>
     public static HashSet<int> InkArtefactSpaces(Chars ch, GrayImage? gray)

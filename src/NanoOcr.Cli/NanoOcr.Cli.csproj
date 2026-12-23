@@ -7,10 +7,12 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>nano-ocr</ToolCommandName>
     <PackageId>NanoOCR.Cli</PackageId>
+    <!-- the tool contains the library's dependencies: X-Ray.Pdf's licences beside its own -->
+    <PackageLicenseExpression>Apache-2.0 AND BSD-3-Clause AND MIT AND OFL-1.1 AND IJG</PackageLicenseExpression>
     <Title>NanoOCR.Cli</Title>
     <Description>The nano-ocr command: PDFs and images to reading-order HTML, JSON with boxes, PaddleOCR-style markdown, overlays and searchable PDFs, with the Myna OCR models built in. A pure C# port of Myna OCR.</Description>
     <!-- RID-specific .NET tool: `dotnet pack` writes one NanoOCR.Cli.<rid> package per runtime, each with only that
-         platform's PDFium and SkiaSharp, and a small NanoOCR.Cli pointer package from which `dotnet tool install` picks
+         platform's SkiaSharp, and a small NanoOCR.Cli pointer package from which `dotnet tool install` picks
          the right one. Framework-dependent, so the JIT compiles the kernels for the machine they run on. -->
     <RuntimeIdentifiers>win-x64;win-arm64;linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64;osx-x64;osx-arm64</RuntimeIdentifiers>
     <SelfContained>false</SelfContained>
@@ -22,6 +24,12 @@
     <ProjectReference Include="../NanoOcr/NanoOcr.csproj" />
     <!-- the models, so the tool needs no download or model folder -->
     <ProjectReference Include="../NanoOcr.Models/NanoOcr.Models.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- a tool package contains its dependencies: X-Ray.Pdf's licence and notices travel with its assembly -->
+    <PackageReference Include="X-Ray.Pdf" Version="$(XRayPdfVersion)" GeneratePathProperty="true" />
+    <None Include="$(PkgX-Ray_Pdf)/LICENSE" Pack="true" PackagePath="x-ray.pdf/" Visible="false" />
+    <None Include="$(PkgX-Ray_Pdf)/licenses/**/*" Pack="true" PackagePath="x-ray.pdf/licenses/" Visible="false" />
   </ItemGroup>
   <ItemGroup>
     <!-- the tool carries the weights, so it carries their licence, notice and data statement too (as NanoOCR.Models does) -->

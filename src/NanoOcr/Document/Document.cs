@@ -90,7 +90,7 @@ public sealed class Page
     public double Dpi { get; set; }
     /// <summary>Shrike spans (strike / underline) found on this page.</summary>
     public List<object> Marks { get; set; } = [];
-    /// <summary>pdfium's raw per-char answers (unturned, unrotated pages), reused by the marks pass.</summary>
+    /// <summary>The text layer's raw characters (unturned, unrotated pages) when the page was loaded with them.</summary>
     public object? ShrikeRaw { get; set; }
     /// <summary>Tight boxes (pixels) of the layer's math-font glyphs, for the marks filter.</summary>
     public object? MathBoxes { get; set; }
