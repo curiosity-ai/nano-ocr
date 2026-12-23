@@ -42,7 +42,9 @@ native PDF library is installed and no lock serialises PDFs. What changes for a 
 - The text layer is PDFium's, character for character on nearly every page (the spaces and line ends it adds, its order, its boxes):
   that part is a port of PDFium's `CPDF_TextPage`. It reads some text PDFium missed, such as vertical Japanese.
 - Pages are drawn by another renderer, so a scan's pixels, and a line's confidence, differ slightly from Python's.
-- Vector pages are drawn more slowly and scans faster (*Speed*).
+- Reading and drawing a page at 200 dpi takes longer: 28 ms instead of 15 for a page of text (medians over 200 pages of a textbook),
+  135 ms instead of 90 for a scan (means over 120 pages), and more memory (peak 550-840 MB instead of 350-490 MB, flat over a scan of
+  300 pages). Recognition dominates: 280 mixed PDFs, first three pages, took 241 s against 244 s with `ConvertMany` on four cores.
 
 ## Use
 
