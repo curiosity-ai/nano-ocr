@@ -140,7 +140,7 @@ internal sealed class PageContent : ContentProcessor
     public static PageContent Read(XRay.Pdf.PdfPage page, FontFactsCache fonts)
     {
         var content = new PageContent(fonts);
-        page.ProcessContent(content, PdfDocument.Limits);
+        page.ProcessContent(content, PdfSource.Limits);
         content.EndText();
         return content;
     }

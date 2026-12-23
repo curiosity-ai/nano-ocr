@@ -28,12 +28,12 @@ Read the Python for a stage before writing its C#, and name the Python function 
 the porting conventions (scope, naming, types, numerical fidelity); read it before touching a stage. The port owns its
 tensor math, ONNX interpreter, image operations and PDF text layer: **no ONNX Runtime, no OpenCV**, no other inference
 or vision library. SkiaSharp decodes images; X-Ray.Pdf (managed, curiosity-ai/x-ray-others) reads and draws PDFs, with
-PDFium's text page ported on top (`Pdf/TextPage.cs`; PORTING.md, *PDFs*). Its version is `XRayPdfVersion` in `Directory.Build.props`.
+PDFium's text page ported on top (`Pdf/TextPage.cs`; PORTING.md, *PDFs*). Its version is `XRayPdfVersion` in `XRayPdf.props`.
 
 ### Layout
 
 ```
-NanoOcr.slnx, Directory.Build.props, global.json (Microsoft.Testing.Platform runner)
+NanoOcr.slnx, Directory.Build.props, XRayPdf.props, global.json (Microsoft.Testing.Platform runner)
 src/NanoOcr/            the library (NuGet NanoOCR; net11.0)
   Onnx/ Core/           ONNX interpreter (ProtoReader, InferenceSession, operators, fusion), GEMM, parallelism
   Imaging/              OpenCV-exact image operations, decoders (PNG, JPEG, TIFF/CCITT)

@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <!-- the PDF engine of NanoOCR and PicoOCR (curiosity-ai/x-ray-others): the one place that names its version.
+         26.12.9998 is a local pack of the version that adds SoftwareRasterizer.InterpolateImages: put the first published version
+         that has it here before this is pushed. -->
+    <XRayPdfVersion Condition="'$(XRayPdfVersion)' == ''">26.12.9998</XRayPdfVersion>
+  </PropertyGroup>
+</Project>

@@ -77,7 +77,7 @@ managed and lets several threads read one document:
 
 | Python asks PDFium for | Here |
 | --- | --- |
-| page size, rotation, rendering (`FPDF_RenderPageBitmap`) | `PdfPage`: the crop box and `/Rotate`, PDFium's display matrix; X-Ray.Pdf's `SoftwareRasterizer` with annotations and without form fields, reduced to gray with PDFium's weights |
+| page size, rotation, rendering (`FPDF_RenderPageBitmap`) | `PdfPage`: the crop box and `/Rotate`, PDFium's display matrix; X-Ray.Pdf's `SoftwareRasterizer` with annotations and without form fields, enlarged images blended (`InterpolateImages`; steps cost a scan accuracy), reduced to gray with PDFium's weights |
 | page objects (`FPDFPage_GetObject`, `FPDFPath_*`, `FPDFFormObj_*`) | `PageContent`: a content processor that lists what is painted as PDFium does, one text object per operator |
 | the text page (`FPDFText_*`) | `TextPage`: a port of `CPDF_TextPage` (cpdf_textpage.cpp, BSD-3-Clause), in float32, over those objects |
 | glyph boxes, font names, flags, weights | `FontFacts` |
@@ -86,7 +86,7 @@ managed and lets several threads read one document:
 Keep the port close to PDFium's code: what the pipeline does with generated spaces, line ends and boxes was tuned on it. Departures are
 written where they are made: hidden optional content is not in the text, forms' boxes are in page space, vertical writing is read, a
 file's `U+FFFE`/`U+FFFF` count as unmapped, control characters do not shift a web link's boxes. Limits on what a hostile file may ask for:
-`PageContent.MaxItems`, `PdfDocument.Limits`.
+`PageContent.MaxItems`, `PdfSource.Limits`. PicoOCR compiles these files (all but `PdfDocument.cs`) into its own assembly.
 
 ## Validation (required for every ported stage)
 

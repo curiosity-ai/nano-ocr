@@ -8,7 +8,12 @@ namespace NanoOcr.Core;
 /// the host (ICU or NLS, each with its own Unicode version) and does nothing at all under invariant globalization, which
 /// this library runs in; this gives Python's answer everywhere.
 /// </summary>
-public static class PyNormalize
+#if PICO_OCR   // compiled into PicoOCR for the PDF text page
+internal
+#else
+public
+#endif
+static class PyNormalize
 {
     private static readonly Dictionary<int, (bool Compat, int[] Map)> Decomp = [];
     private static readonly Dictionary<long, int> Compose = [];

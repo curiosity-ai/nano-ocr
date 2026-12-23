@@ -1,6 +1,6 @@
 using System.Buffers;
+using System.Text;
 using NanoOcr.Core;
-using NanoOcr.Pipeline;
 
 namespace NanoOcr.Pdf;
 
@@ -65,6 +65,7 @@ internal sealed class TextPage
     private readonly List<int> _buffer = [];
     private readonly List<TextChar> _line = [];
     private readonly List<TextObject> _pending = [];
+    private readonly bool _tiesLeft;
     private Orientation _lineDirection;
     private TextObject? _previous;
     private RectF _lineRect;
@@ -73,9 +74,11 @@ internal sealed class TextPage
     /// <param name="display">The transform from page space to a page of whole points as displayed (y down).</param>
     /// <param name="width">The page's width as displayed.</param>
     /// <param name="height">The page's height as displayed.</param>
-    public TextPage(List<PageObject> objects, MatrixF display, float width, float height)
+    /// <param name="tiesLeft">Whether a line with as many left-to-right runs as right-to-left ones is read from the left, as PDFium's build
+    /// 8100 does; build 6462 reads it from the right.</param>
+    public TextPage(List<PageObject> objects, MatrixF display, float width, float height, bool tiesLeft = false)
     {
-        (_display, _pageWidth, _pageHeight) = (display, width, height);
+        (_display, _pageWidth, _pageHeight, _tiesLeft) = (display, width, height, tiesLeft);
         if (objects.Count == 0) return;
         _lineDirection = FindDirection(objects);
         Add(objects);
@@ -268,14 +271,14 @@ internal sealed class TextPage
         bool known = false, shows = false;
         foreach (char c in actual) known = known || t.Font.CodeOf(c) != TextObject.NoCode;
         if (!known) return MarkState.Pass;
-        foreach (int c in Py.CodePoints(actual)) shows |= Printable(c);
+        foreach (int c in CodePoints(actual)) shows |= Printable(c);
         return shows ? MarkState.Delay : MarkState.Done;
     }
 
     // ProcessMarkedContent: the ActualText's characters, the text object's box shared out among them
     private void AddActual(TextObject t, string actual)
     {
-        int[] text = Py.CodePoints(actual);
+        int[] text = CodePoints(actual);
         bool rtl = IsRightToLeft(t);
         float step = t.Rect.Width / text.Length;
         for (int k = 0; k < text.Length; k++)
@@ -420,7 +423,7 @@ internal sealed class TextPage
             }
 
             if (g.Unicode.Length == 1) _line.Add(c with { Unicode = g.Unicode[0], Buffer = g.Unicode[0] == 0 ? 0xFFFE : g.Unicode[0] });
-            else foreach (int u in Py.CodePoints(g.Unicode)) _line.Add(c with { Unicode = u, Buffer = u == 0 ? 0xFFFE : u });
+            else foreach (int u in CodePoints(g.Unicode)) _line.Add(c with { Unicode = u, Buffer = u == 0 ? 0xFFFE : u });
         }
 
         if (mirrored) _line.Reverse(start, _line.Count - start);
@@ -464,7 +467,7 @@ internal sealed class TextPage
     {
         uint code = t.Items[0].Code;
         string u = t.Font.Get(code).Unicode;
-        return u.Length > 0 ? Py.CodePoints(u)[0] : (int)code;
+        return u.Length > 0 ? CodePoints(u)[0] : (int)code;
     }
 
     private Orientation Direction(TextObject t)
@@ -493,6 +496,7 @@ internal sealed class TextPage
     }
 
     private static bool Scalar(int c) => c is >= 0 and < 0xD800 or > 0xDFFF and <= 0x10FFFF;
+    private static int[] CodePoints(string s) => [.. s.EnumerateRunes().Select(static r => r.Value)];
     private static bool IsAlpha(int c) => Scalar(c) && PyUnicode.IsAlpha(c);
     private static bool IsAlnum(int c) => Scalar(c) && PyUnicode.IsAlnum(c);
 
@@ -606,7 +610,7 @@ internal sealed class TextPage
         _line.RemoveRange(k, _line.Count - k);
         var text = new int[k];
         for (int i = 0; i < k; i++) text[i] = _line[i].Buffer;
-        (List<Bidi.Segment> segments, bool right) = Bidi.Segments(text);
+        (List<Bidi.Segment> segments, bool right) = Bidi.Segments(text, _tiesLeft);
         foreach (Bidi.Segment s in segments)
         {
             if (s.Direction == Bidi.Direction.Right || (s.Direction == Bidi.Direction.Neutral && right))
@@ -643,18 +647,18 @@ internal sealed class TextPage
         if (right)
         {
             int u = Bidi.Mirror(c.Buffer);
-            foreach (int p in Py.CodePoints(PyNormalize.Nfkc(char.ConvertFromUtf32(u))))
+            foreach (Rune p in PyNormalize.Nfkc(char.ConvertFromUtf32(u)).EnumerateRunes())
             {
-                _buffer.Add(p);
-                _chars.Add(c with { Unicode = p, Buffer = p, Type = c.Type is TextCharType.NotUnicode or TextCharType.Generated ? c.Type : TextCharType.Piece });
+                _buffer.Add(p.Value);
+                _chars.Add(c with { Unicode = p.Value, Buffer = p.Value, Type = c.Type is TextCharType.NotUnicode or TextCharType.Generated ? c.Type : TextCharType.Piece });
             }
         }
         else if (c.Buffer is >= 0xFB00 and <= 0xFB06)
         {
-            foreach (int p in Py.CodePoints(PyNormalize.Nfkc(char.ConvertFromUtf32(c.Buffer))))
+            foreach (Rune p in PyNormalize.Nfkc(char.ConvertFromUtf32(c.Buffer)).EnumerateRunes())
             {
-                _buffer.Add(p);
-                _chars.Add(c with { Unicode = p, Buffer = p, Type = TextCharType.Piece });
+                _buffer.Add(p.Value);
+                _chars.Add(c with { Unicode = p.Value, Buffer = p.Value, Type = TextCharType.Piece });
             }
         }
         else
@@ -673,7 +677,7 @@ internal static class Bidi
     internal readonly record struct Segment(int Start, int Count, Direction Direction);
 
     /// <summary>The line's runs in reading order, and whether the line as a whole runs right to left.</summary>
-    public static (List<Segment> Segments, bool RightToLeft) Segments(ReadOnlySpan<int> text)
+    public static (List<Segment> Segments, bool RightToLeft) Segments(ReadOnlySpan<int> text, bool tiesLeft = false)
     {
         var segments = new List<Segment>();
         int start = 0;
@@ -688,7 +692,7 @@ internal static class Bidi
         }
 
         Close(text.Length);
-        bool rtl = right > 0 && right >= left;
+        bool rtl = right > 0 && (tiesLeft ? right > left : right >= left);
         if (rtl) segments.Reverse();
         return (segments, rtl);
 

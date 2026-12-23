@@ -9,7 +9,12 @@ namespace NanoOcr.Core;
 /// what the Python pipeline sees. .NET ships a different Unicode version and has no bidi-class API.
 /// All lookups are by code point; strings are walked by code point (Python indexes strings that way).
 /// </summary>
-public static class PyUnicode
+#if PICO_OCR   // compiled into PicoOCR for the PDF text page
+internal
+#else
+public
+#endif
+static class PyUnicode
 {
     [Flags]
     private enum F : ushort

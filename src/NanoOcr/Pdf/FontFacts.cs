@@ -40,6 +40,7 @@ internal sealed class FontFacts
     private const int ExternalAttributes = 0x80000;
 
     private static readonly ConditionalWeakTable<PdfFont, StrongBox<uint>> SpaceCodes = [];
+    private static readonly ConditionalWeakTable<PdfFont, Dictionary<char, uint>> MappedCodes = [];
 
     private readonly PdfFont _font;
     private readonly PdfSimpleFont? _simple;
@@ -163,15 +164,24 @@ internal sealed class FontFacts
         bool identity = _type0?.Encoding.IsIdentity ?? true;
         if (mapped)
         {
-            // the codes of a ToUnicode map cannot be listed, so they are tried
-            for (uint code = 0; code < 0x10000; code++)
-            {
-                int n = _font.GetUnicode(new CharacterCode(code, 2, true), buffer, out UnicodeSource source);
-                if (n > 0 && buffer[0] == c && source == UnicodeSource.ToUnicode) return code;
-            }
+            if (MappedCodes.GetValue(_font, ListCodes).TryGetValue(c, out uint code)) return code;
         }
 
         return identity || c >= 0x80 ? 0u : c;
+    }
+
+    // the codes of a ToUnicode map cannot be listed, so every one is tried, once for a font
+    private static Dictionary<char, uint> ListCodes(PdfFont font)
+    {
+        var codes = new Dictionary<char, uint>();
+        Span<char> buffer = stackalloc char[512];
+        for (uint code = 0; code < 0x10000; code++)
+        {
+            int n = font.GetUnicode(new CharacterCode(code, 2, true), buffer, out UnicodeSource source);
+            if (n > 0 && source == UnicodeSource.ToUnicode) codes.TryAdd(buffer[0], code);
+        }
+
+        return codes;
     }
 
     private static (FontProgram?, bool) Pick(FontProgram? own, FontSubstitute? other) => own is not null ? (own, true) : (other?.Program, false);
