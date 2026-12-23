@@ -10,18 +10,18 @@ The C# packages (`PicoOCR`, `PicoOCR.Cli`) are published to NuGet by Azure DevOp
 [`../.devops/azure-pipelines.yml`](../.devops/azure-pipelines.yml) (shared with NanoOCR), on every push to `main` — the same
 setup as `curiosity-ai/sentence-transformers-sharp`: one CalVer version (`yy.M.<buildId>`) stamped
 on every package of a run via `/p:Version`, `pico/README.md` as the package README (so its
-links are absolute GitHub URLs). The tool is a .NET 10 RID-specific tool (`RuntimeIdentifiers` in
+links are absolute GitHub URLs). The tool is a .NET 11 RID-specific tool (`RuntimeIdentifiers` in
 `PicoOcr.Cli.csproj`): `dotnet pack` writes a pointer package and one framework-dependent
 `PicoOCR.Cli.<rid>` package per runtime, and the pipeline pushes the pointers last.
 
 **Licences.** The code is Apache-2.0 (`LICENSE`); the Indra weights in `src/PicoOcr/Models/Assets` are Datalab's
 modified OpenRAIL-M (`MODEL_LICENSE`), which restricts use. The packages therefore use `PackageLicenseFile`: a
-`LICENSE.txt` written at pack time from the two files (`PicoPackageLicense` in `Directory.Build.props`), with
+`LICENSE.txt` written at pack time from the two files and `THIRD-PARTY-NOTICES.txt` (PDFium) (`PicoPackageLicense` in `Directory.Build.props`), with
 `PackageRequireLicenseAcceptance` on. Never declare the packages plain `Apache-2.0`.
 
 The port owns its tensor math, ONNX graph interpreter, image operations and PDF text layer. **It
 does not use ONNX Runtime, OpenCV, or any other inference or vision library.** SkiaSharp decodes
-images; PDFium (native, via P/Invoke — the engine pypdfium2 wraps) renders PDFs.
+images; X-Ray.Pdf (managed) renders PDFs and is what the text layer is read from.
 
 ## Layout
 
@@ -30,7 +30,7 @@ images; PDFium (native, via P/Invoke — the engine pypdfium2 wraps) renders PDF
 | `src/PicoOcr/Onnx/` | ONNX Runtime: `ProtoReader` + `OnnxModel` (ModelProto, no protobuf runtime), `InferenceSession` (slot-compiled, constant-folded, fused graph), `Operators` (≈55 ops, plus the fused `ConvSoftmaxPeak` / `SoftmaxPeak` in `Fused.cs`) |
 | `src/PicoOcr/Core/` | MLAS's role: `Gemm` (packed 8×32 512-bit micro-kernel where AVX-512 is accelerated, 6×16 `Vector<T>` otherwise; segmented batched products with a strip epilogue), `Parallelism` |
 | `src/PicoOcr/Imaging/` | OpenCV: `CvResize` (`resize` linear/area), `CvWarp` (`warpAffine`, `getRotationMatrix2D`), `ConnectedComponents`; `ImageIO` (SkiaSharp + libpng's gray formula), `TiffDecoder` + `Ccitt` (`imreadmulti`) |
-| `src/PicoOcr/Pdf/` | pypdfium2: `Pdfium` (P/Invoke), `PdfDocument`, `PdfPage.Render` |
+| `src/PicoOcr/Pdf/` | pypdfium2: `PdfDocument`, `PdfPage.Render` over X-Ray.Pdf. The reading itself (PDFium's text page, ported) is NanoOCR's `../src/NanoOcr/Pdf/*.cs`, compiled in by `PicoOcr.csproj` as internal types: change it there, run both test suites (root `PORTING.md`, *PDFs*) |
 | `src/PicoOcr/Pipeline/Detection.cs` | `det_post.py` |
 | `src/PicoOcr/Pipeline/LineCrops.cs` | `rec_preproc.py`, `line_mask.crop_lines` |
 | `src/PicoOcr/Pipeline/Vocab.cs` | `vocab.py` (the inference parts) |
@@ -54,7 +54,7 @@ helpers (`encode_targets`, vocabulary builders, label canonicalization).
 
 ## Engineering conventions
 
-- **.NET 10, C# preview.** `System.Numerics.Tensors` (`TensorPrimitives`), `Vector<T>`, x86
+- **.NET 11, C# preview.** `System.Numerics.Tensors` (`TensorPrimitives`), `Vector<T>`, x86
   intrinsics where they pay (AVX2 gathers in the deskew warp), `ArrayPool<T>.Shared` for every
   tensor buffer. Native-AOT compatible: no reflection, JSON through a source-generated context.
 - **Reproduce numpy's float32 semantics exactly** where they decide an output. `Py.cs` holds the

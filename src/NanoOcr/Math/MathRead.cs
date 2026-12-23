@@ -403,7 +403,7 @@ public sealed class MathReader
             if (w is "" or "<pad>" or "<unk>" or "<rule>")
                 w = !nd.IsRule ? MathRead.Translate(nd.Char) : MathTree.FracSym;
             else if (nd.Char == "\u01eb" && !nd.IsRule)
-                w = "\u03f5";   // pdfium maps CMMI's \epsilon glyph to U+01EB (o ogonek)
+                w = "\u03f5";   // the text layer has CMMI's \epsilon glyph to U+01EB (o ogonek)
             else if (MathRead.Trust.Contains(nd.Char) && !nd.IsRule)
                 w = nd.Char;
             sym[i] = w;

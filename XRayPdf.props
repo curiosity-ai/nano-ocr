@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- the PDF engine of NanoOCR and PicoOCR (curiosity-ai/x-ray-others): the one place that names its version. -->
+    <XRayPdfVersion Condition="'$(XRayPdfVersion)' == ''">26.12.9850</XRayPdfVersion>
+  </PropertyGroup>
+</Project>

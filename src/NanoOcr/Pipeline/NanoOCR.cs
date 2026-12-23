@@ -56,7 +56,7 @@ public sealed class OcrPage
 /// var ocr = new NanoOCR(new NanoOcrOptions { ModelDir = "myna_models" });   // or no ModelDir with NanoOCR.Models referenced
 /// foreach (OcrPage p in ocr.Convert("paper.pdf")) File.WriteAllText($"p{p.Index}.md", p.Markdown);
 /// </code>
-/// Use one instance per thread (pdfium calls are serialised by a process-wide lock).
+/// Use one instance per thread; a PDF's pages are read in parallel by <see cref="ConvertMany"/>.
 /// </summary>
 public sealed class NanoOCR
 {
@@ -98,8 +98,7 @@ public sealed class NanoOCR
     /// <summary>
     /// Many files, pages read concurrently: <see cref="NanoOcrOptions.Threads"/> pages at a time, each with its share of
     /// the kernel threads (one when there are at least as many pages as threads), on converters that share the models.
-    /// The throughput form of <see cref="Convert"/>: every page reads exactly as <see cref="Convert"/> reads it; PDF pages
-    /// are loaded one after another (pdfium is not thread-safe) and read concurrently. Results come in input order: the
+    /// The throughput form of <see cref="Convert"/>: every page reads exactly as <see cref="Convert"/> reads it. Results come in input order: the
     /// file's pages (document passes applied), or the error that stopped it.
     /// </summary>
     public IEnumerable<(string Path, IReadOnlyList<OcrPage>? Pages, Exception? Error)> ConvertMany(IEnumerable<string> paths,

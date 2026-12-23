@@ -22,7 +22,7 @@ public sealed class Chars
     /// <summary>[N] font weight (-1 unknown).</summary>
     public required short[] Weight { get; init; }
     public required bool[] Invisible { get; init; }
-    /// <summary>Characters pdfium could not map to Unicode.</summary>
+    /// <summary>Characters the font states no Unicode for.</summary>
     public int Unmapped { get; set; }
     /// <summary>... of them in a TeX math font.</summary>
     public int UnmappedMath { get; set; }
@@ -30,7 +30,7 @@ public sealed class Chars
     public List<string> Font { get; init; } = [];
     /// <summary>[N] font descriptor flags.</summary>
     public int[] Flags { get; init; } = [];
-    /// <summary>[N][2] baseline origin, pixels (NaN where pdfium has none).</summary>
+    /// <summary>[N][2] baseline origin, pixels (NaN for none).</summary>
     public float[][] Origin { get; init; } = [];
     /// <summary>[N] fill colour 0xRRGGBB (-1 unknown).</summary>
     public int[] Fill { get; init; } = [];
@@ -42,7 +42,7 @@ public sealed class Chars
     public HashSet<int>? InkSp { get; set; }
 
     /// <summary>
-    /// Python's <c>ch.shrike_raw</c>: pdfium's raw per-character answers and the page's links and strokes for the marks
+    /// Python's <c>ch.shrike_raw</c>: the text layer's raw characters and the page's links and strokes for the marks
     /// pass (see <see cref="ShrikeExtract.ExtractPage(ShrikeRaw)"/>).
     /// </summary>
     public ShrikeRaw? ShrikeRaw { get; set; }

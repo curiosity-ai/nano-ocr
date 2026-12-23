@@ -11,6 +11,19 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
+  <!-- NanoOCR's PDF reading (the port of PDFium's text page on X-Ray.Pdf, internal), compiled in rather than copied or
+       referenced: PicoOCR does not depend on the NanoOCR package. -->
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);PICO_OCR</DefineConstants>
+    <NanoSource>$(MSBuildThisFileDirectory)../../../src/NanoOcr/</NanoSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(NanoSource)Pdf/*.cs" Exclude="$(NanoSource)Pdf/PdfDocument.cs" LinkBase="Pdf/Shared" />
+    <Compile Include="$(NanoSource)Core/PyUnicode.cs;$(NanoSource)Core/PyNormalize.cs" LinkBase="Pdf/Shared" />
+    <EmbeddedResource Include="$(NanoSource)Core/Resources/pyunicode.bin" LogicalName="NanoOcr.pyunicode.bin" Visible="false" />
+    <EmbeddedResource Include="$(NanoSource)Core/Resources/pynorm.bin" LogicalName="NanoOcr.pynorm.bin" Visible="false" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="PicoOcr.Tests" />
   </ItemGroup>
@@ -24,9 +37,8 @@
     <PackageReference Include="System.Numerics.Tensors" Version="10.0.0" />
     <PackageReference Include="SkiaSharp" Version="3.119.0" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="3.119.0" />
-    <PackageReference Include="bblanchon.PDFium.Linux" Version="157.0.8100" />
-    <PackageReference Include="bblanchon.PDFium.Win32" Version="157.0.8100" />
-    <PackageReference Include="bblanchon.PDFium.macOS" Version="157.0.8100" />
+    <!-- reads and draws PDF pages; managed. The version is the root XRayPdf.props's -->
+    <PackageReference Include="X-Ray.Pdf" Version="$(XRayPdfVersion)" />
   </ItemGroup>
 
 </Project>

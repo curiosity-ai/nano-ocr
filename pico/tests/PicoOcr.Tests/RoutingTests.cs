@@ -183,7 +183,7 @@ public class RoutingTests
             })
             .Otherwise(_ => "fallback");
         var results = new List<RoutedResult<string>>();
-        await foreach (RoutedResult<string> r in router.RouteAsync(bytes))
+        await foreach (RoutedResult<string> r in router.RouteAsync(bytes, cancellationToken: TestContext.Current.CancellationToken))
         {
             results.Add(r);
         }

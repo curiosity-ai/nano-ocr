@@ -21,14 +21,12 @@ public sealed partial class Converter
         return PageFromLoaded(pg, Ms(t0));
     }
 
-    /// <summary>The part of <see cref="PageFromPdf"/> after the page is loaded (no pdfium calls), so that pages loaded
-    /// one after another can be read concurrently.</summary>
+    /// <summary>The part of <see cref="PageFromPdf"/> after the page is loaded.</summary>
     internal Page PageFromLoaded(RenderedPage pg, double loadMs)
     {
         _inl = null;
         var t = new Dictionary<string, double>();
         long t0;
-        _pageSize = pg.PageSize;
         t["load_ms"] = loadMs;
         GrayImage gray = pg.Gray;
         _lastImage = gray;
@@ -221,7 +219,7 @@ public sealed partial class Converter
         RecHi > 0 ? Rec([.. geo.Select(g => Ink(g.Geo.Crop))], [.. geo.Select(g => g.Hi!)]) : Rec([.. geo.Select(g => Ink(g.Geo.Crop))]);
 
     /// <summary>
-    /// <c>_splice</c>: unmapped glyphs (pdfium '\x00', private use, replacement character) of upright text segments
+    /// <c>_splice</c>: unmapped glyphs ('\x00', private use, replacement character) of upright text segments
     /// replaced in place by the recognizer's reading. Math-font glyphs are left to the math reader.
     /// </summary>
     private void Splice(GrayImage gray, Chars ch, List<TextLines.Segment> tsegs)

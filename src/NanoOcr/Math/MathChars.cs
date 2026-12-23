@@ -12,7 +12,7 @@ namespace NanoOcr;
 /// <item><term><see cref="Size"/></term><description><c>chars.size[i]</c> (float32 pixels)</description></item>
 /// <item><term><see cref="Tight"/></term><description><c>chars.tight[i]</c>, x0 y0 x1 y1 (float32 pixels)</description></item>
 /// <item><term><see cref="OriginX"/>, <see cref="OriginY"/></term><description><c>chars.origin[i]</c> (float32, NaN: none)</description></item>
-/// <item><term><see cref="Generated"/></term><description><c>chars.generated[i]</c> (pdfium made the character up)</description></item>
+/// <item><term><see cref="Generated"/></term><description><c>chars.generated[i]</c> (the text layer put the character in)</description></item>
 /// <item><term><see cref="Invisible"/></term><description><c>chars.invisible[i]</c></description></item>
 /// </list>
 /// </summary>

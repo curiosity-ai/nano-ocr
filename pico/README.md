@@ -19,8 +19,8 @@ Apache-2.0. PicoOCR's weights are not: see [License](#license); its packages ask
 - **Validated layer by layer.** Every node output of every model matches ONNX Runtime, every image
   operation matches OpenCV byte for byte, and every pipeline stage matches the Python reference
   — down to identical markdown on the test corpus (see [Validation](#validation)).
-- SkiaSharp decodes images; PDFium (the same engine pypdfium2 wraps) renders PDFs and reads their
-  text layer; multi-page TIFF (including CCITT G3/G4 fax) is decoded in-library.
+- SkiaSharp decodes images; [X-Ray.Pdf](https://www.nuget.org/packages/X-Ray.Pdf/) (C#) renders PDFs and reads their
+  text layer, with the text page of PDFium, which the Python original uses, ported on top; multi-page TIFF (including CCITT G3/G4 fax) is decoded in-library.
 
 The original Python implementation, [Indra OCR](https://github.com/datalab-to/indra), is the normative specification.
 
@@ -31,10 +31,10 @@ The original Python implementation, [Indra OCR](https://github.com/datalab-to/in
 | [`PicoOCR`](https://www.nuget.org/packages/PicoOCR/) | [![NuGet](https://img.shields.io/nuget/v/PicoOCR.svg?label=)](https://www.nuget.org/packages/PicoOCR/) | the library, models embedded: `dotnet add package PicoOCR` |
 | [`PicoOCR.Cli`](https://www.nuget.org/packages/PicoOCR.Cli/) | [![NuGet](https://img.shields.io/nuget/v/PicoOCR.Cli.svg?label=)](https://www.nuget.org/packages/PicoOCR.Cli/) | the `pico-ocr` command: `dotnet tool install -g PicoOCR.Cli` |
 
-.NET 10, Windows, Linux and macOS (PDFium and SkiaSharp native assets for all three come with the
+.NET 11, Windows, Linux and macOS (SkiaSharp native assets for all three come with the
 library package). The tool is published per platform — `win-x64`, `win-arm64`, `linux-x64`,
 `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `osx-x64`, `osx-arm64` — and `dotnet tool
-install` (.NET 10 SDK) downloads only the one for your machine. Versions are CalVer (`yy.M.build`), published from `main` by
+install` (.NET 11 SDK) downloads only the one for your machine. Versions are CalVer (`yy.M.build`), published from `main` by
 [`.devops/azure-pipelines.yml`](https://github.com/curiosity-ai/nano-ocr/blob/main/.devops/azure-pipelines.yml).
 
 ## Quick start
@@ -254,7 +254,7 @@ produced on demand rather than committed, and the tests that need them skip when
 | --- | --- | --- |
 | `LayerParityTests` | every node output of all 11 models (1,982 tensors, the page-type model's included) vs ONNX Runtime | all within tolerance (worst at 10% of it); CTC ids and lengths exact |
 | `ImagingParityTests` | resize (linear, area, fast area), warpAffine 8-bit and float, connected components, PNG gray decode, TIFF in 7 compressions vs OpenCV | **byte-exact**, 54 cases |
-| `PipelineParityTests` | orientation, deskewed page, boxes, per-line text/confidence/tokens, final pages; PDF renders and text layers; auto and OCR modes; math | upright pages byte-identical, boxes within 1e-4 px, every line and token identical, **markdown identical** on every page (in the reference style) |
+| `PipelineParityTests` | orientation, deskewed page, boxes, per-line text/confidence/tokens, final pages; PDF renders and text layers; auto and OCR modes; math | upright pages byte-identical, boxes within 1e-4 px, every line and token identical, **markdown identical** on every page (in the reference style). The digital PDF is drawn by another renderer than Python's: same text and markdown, line boxes within 5 px |
 | `UnitTests` | the Python package's own unit tests, ported | pass |
 
 ```shell
@@ -295,7 +295,7 @@ src/PicoOcr/             the library (NuGet: PicoOCR)
   Onnx/                  protobuf reader, InferenceSession, operator kernels
   Core/                  GEMM, parallelism
   Imaging/               OpenCV ports, SkiaSharp IO, TIFF/CCITT
-  Pdf/                   PDFium bindings
+  Pdf/                   PDFs through X-Ray.Pdf (the reading is shared with NanoOCR, ../src/NanoOcr/Pdf)
   Pipeline/              the Indra pipeline (one file per Python module)
   Models/Assets/         the embedded models (Indra's under OpenRAIL-M, see pico/MODEL_LICENSE; pagetype.onnx Apache-2.0)
   Routing/               PageClassifier and PageRouter

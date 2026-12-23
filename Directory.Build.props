@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="XRayPdf.props" />
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>preview</LangVersion>

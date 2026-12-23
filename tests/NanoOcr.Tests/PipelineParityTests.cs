@@ -10,6 +10,9 @@ namespace NanoOcr.Tests;
 /// numbers compared as Python wrote them.
 /// <para><b>Replay</b>: the models serve onnxruntime's recorded outputs and every feed is checked, so the orchestration is
 /// proven independently of the interpreter. <b>Interpreter</b>: the same with this library's own ONNX interpreter.</para>
+/// <para><b>PDFs</b> are drawn by X-Ray.Pdf here and by PDFium in Python, so the models do not see the same pixels nor the same glyph
+/// boxes: they have no replay (every feed differs a little), and in the page JSON a coordinate may be <see cref="PdfBox"/> off and a
+/// line's confidence <see cref="PdfConf"/>. The HTML, the text, the blocks, their kinds and their order are still held to be equal.</para>
 /// </summary>
 public sealed class PipelineParityTests
 {
@@ -26,6 +29,14 @@ public sealed class PipelineParityTests
         return d;
     }
 
+    /// <summary>The documents whose pixels are Python's to the byte: all but the PDFs.</summary>
+    public static TheoryData<string> ImageDocuments() =>
+        new(Documents().Select(d => d.Data).Where(d => d is not ("arxiv_math" or "digital" or "scanned")));
+
+    // per unit of the page JSON's boxes: 2 pixels at 200 dpi, the same in points, and as a share of the page
+    private static readonly Dictionary<string, double> PdfBox = new() { ["px"] = 2, ["pt"] = 0.72, ["norm"] = 0.002 };
+    private const double PdfConf = 5e-4;
+
     internal static string DocumentPath(string doc)
     {
         string dir = TestData.Documents ?? throw Xunit.Sdk.SkipException.ForSkip("tests/data not found");
@@ -34,7 +45,7 @@ public sealed class PipelineParityTests
     }
 
     [Theory]
-    [MemberData(nameof(Documents))]
+    [MemberData(nameof(ImageDocuments))]
     public void Replay(string doc)
     {
         string models = TestData.RequireModels();
@@ -80,7 +91,7 @@ public sealed class PipelineParityTests
             string html = wp[k].GetProperty("html").GetString()!;
             if (page.Html != html) diffs.Add($"{doc} p{index} html differs:\n{FirstDiff(page.Html, html)}");
             using JsonDocument got = JsonDocument.Parse(PyJson.Dumps(Export.PageJson(page, index), 1));
-            JsonDiff($"{doc} p{index} json", got.RootElement, wp[k].GetProperty("json"), diffs, confTolerance);
+            JsonDiff($"{doc} p{index} json", got.RootElement, wp[k].GetProperty("json"), diffs, confTolerance, path.EndsWith(".pdf", StringComparison.Ordinal));
         }
 
         return diffs;
@@ -94,7 +105,7 @@ public sealed class PipelineParityTests
         return $"  C#     ...{a[s..System.Math.Min(a.Length, i + 200)]}\n  Python ...{b[s..System.Math.Min(b.Length, i + 200)]}";
     }
 
-    internal static void JsonDiff(string at, JsonElement got, JsonElement want, List<string> diffs, double confTolerance = 0)
+    internal static void JsonDiff(string at, JsonElement got, JsonElement want, List<string> diffs, double confTolerance = 0, bool pdf = false)
     {
         if (diffs.Count > 60) return;
         if (got.ValueKind != want.ValueKind)
@@ -111,7 +122,7 @@ public sealed class PipelineParityTests
                 var wk = want.EnumerateObject().Select(p => p.Name).ToList();
                 if (!gk.SequenceEqual(wk)) diffs.Add($"{at}: keys [{string.Join(",", gk)}] vs Python [{string.Join(",", wk)}]");
                 foreach (JsonProperty p in want.EnumerateObject())
-                    if (got.TryGetProperty(p.Name, out JsonElement g)) JsonDiff($"{at}.{p.Name}", g, p.Value, diffs, confTolerance);
+                    if (got.TryGetProperty(p.Name, out JsonElement g)) JsonDiff($"{at}.{p.Name}", g, p.Value, diffs, confTolerance, pdf);
                 break;
             }
 
@@ -119,7 +130,7 @@ public sealed class PipelineParityTests
             {
                 int n = got.GetArrayLength(), m = want.GetArrayLength();
                 if (n != m) diffs.Add($"{at}: {n} items vs Python {m}");
-                for (int i = 0; i < System.Math.Min(n, m); i++) JsonDiff($"{at}[{i}]", got[i], want[i], diffs, confTolerance);
+                for (int i = 0; i < System.Math.Min(n, m); i++) JsonDiff($"{at}[{i}]", got[i], want[i], diffs, confTolerance, pdf);
                 break;
             }
 
@@ -128,11 +139,20 @@ public sealed class PipelineParityTests
                 break;
             default:
                 if (got.GetRawText() == want.GetRawText()) break;
+                if (pdf && want.ValueKind == JsonValueKind.Number && System.Math.Abs(got.GetDouble() - want.GetDouble()) <= Allowed(at) + 1e-9) break;
                 bool conf = at.EndsWith(".conf", StringComparison.Ordinal) && want.ValueKind == JsonValueKind.Number
                             && System.Math.Abs(got.GetDouble() - want.GetDouble()) <= confTolerance + 1e-12;
                 diffs.Add($"{(conf ? "note: " : "")}{at}: {got.GetRawText()} vs Python {want.GetRawText()}");
                 break;
         }
+    }
+
+    // the tolerance of a number of a PDF's page JSON, by where it stands: ...box.px[2], ...lines[4].conf
+    private static double Allowed(string at)
+    {
+        if (at.EndsWith(".conf", StringComparison.Ordinal)) return PdfConf;
+        int dot = at.LastIndexOf('.'), bracket = at.IndexOf('[', dot + 1);
+        return bracket > 0 && PdfBox.TryGetValue(at[(dot + 1)..bracket], out double v) ? v : 0;
     }
 
     private static string Trunc(string? s) => s is null ? "null" : s.Length > 300 ? s[..300] + "..." : s;

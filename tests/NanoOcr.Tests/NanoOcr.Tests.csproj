@@ -17,8 +17,7 @@
     <ProjectReference Include="../../src/NanoOcr/NanoOcr.csproj" />
     <!-- Built but not referenced: the tests read the models from the committed folder, and ModelLocatorTests checks that
          the package assembly (copied to embedded-models/, outside the probing path) embeds every file of it. -->
-    <ProjectReference Include="../../src/NanoOcr.Models/NanoOcr.Models.csproj" ReferenceOutputAssembly="false"
-                      SetTargetFramework="TargetFramework=net11.0" OutputItemType="NanoModelsAssembly" />
+    <ProjectReference Include="../../src/NanoOcr.Models/NanoOcr.Models.csproj" ReferenceOutputAssembly="false" OutputItemType="NanoModelsAssembly" />
   </ItemGroup>
   <Target Name="CopyNanoModelsAssembly" AfterTargets="ResolveProjectReferences">
     <Copy SourceFiles="@(NanoModelsAssembly)" DestinationFolder="$(OutDir)embedded-models/" SkipUnchangedFiles="true" />

@@ -5,9 +5,6 @@
     which NanoOcr's ModelLocator extracts once to a cache folder when no ModelDir is given.
   -->
   <PropertyGroup>
-    <!-- X-Ray.Content and other consumers are on .NET 10: ship both (Directory.Build.props sets net11.0 for the rest). -->
-    <TargetFramework></TargetFramework>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <AssemblyName>NanoOcr.Models</AssemblyName>
     <RootNamespace>NanoOcr.Models</RootNamespace>
     <IsPackable>true</IsPackable>

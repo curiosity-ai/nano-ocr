@@ -27,13 +27,14 @@ The Python sources of Myna OCR are the **normative specification: when C# and Py
 Read the Python for a stage before writing its C#, and name the Python function in the doc comment. `PORTING.md` has
 the porting conventions (scope, naming, types, numerical fidelity); read it before touching a stage. The port owns its
 tensor math, ONNX interpreter, image operations and PDF text layer: **no ONNX Runtime, no OpenCV**, no other inference
-or vision library. SkiaSharp decodes images; PDFium (native, P/Invoke) reads PDFs.
+or vision library. SkiaSharp decodes images; X-Ray.Pdf (managed, curiosity-ai/x-ray-others) reads and draws PDFs, with
+PDFium's text page ported on top (`Pdf/TextPage.cs`; PORTING.md, *PDFs*). Its version is `XRayPdfVersion` in `XRayPdf.props`.
 
 ### Layout
 
 ```
-NanoOcr.slnx, Directory.Build.props, global.json (Microsoft.Testing.Platform runner)
-src/NanoOcr/            the library (NuGet NanoOCR; net10.0 and net11.0)
+NanoOcr.slnx, Directory.Build.props, XRayPdf.props, global.json (Microsoft.Testing.Platform runner)
+src/NanoOcr/            the library (NuGet NanoOCR; net11.0)
   Onnx/ Core/           ONNX interpreter (ProtoReader, InferenceSession, operators, fusion), GEMM, parallelism
   Imaging/              OpenCV-exact image operations, decoders (PNG, JPEG, TIFF/CCITT)
   Detection/ Recognition/ Text/ Layout/ Math/ Marks/ Tables/   the Myna stages, one C# file per Python module
@@ -63,8 +64,7 @@ models, follow `src/NanoOcr.Models/README.md`. Never put research data there.
 
 ### Engineering conventions
 
-- **.NET 10 and 11, C# preview.** The two libraries multi-target `net10.0;net11.0` (X-Ray.Content and others are on
-  .NET 10); the CLI and tests are `net11.0`. Zero build warnings.
+- **.NET 11, C# preview**, everywhere: X-Ray.Pdf has no older target. Zero build warnings.
 - **Reproduce numpy's float32 semantics** where they decide an output (`Core/Py.cs`, `Core/FastNp.cs`): pairwise
   float32 sums, `np.median`, banker's rounding, NEP 50 narrowing in arithmetic and comparisons, stable sorts. Unicode
   through `Core.PyUnicode` / `PyNormalize`, regex classes through `Core.PyRe`.
@@ -93,14 +93,15 @@ dotnet test --project tests/NanoOcr.Tests -c Release      # or: dotnet run -c Re
 Without fixtures the parity tests skip. With `tests/fixtures` generated (`tools/reference/*.py`, run with a Python
 that has `myna_ocr` 1.0.0 installed or a checkout of the upstream repository at `MYNA_OCR_SRC`, default `../myna-ocr`)
 the suite is 698 tests, 650 passing and 48 skipping on purpose (benchmarks, diagnostics, extra corpora). The CLI's
-`.json`, `.html` and `.searchable.pdf` are byte-identical to Python's CLI. Performance work follows the
+`.json`, `.html` and `.searchable.pdf` are byte-identical to Python's CLI for images; a PDF is drawn by another renderer than
+Python's, so its text and structure are equal and its boxes and confidences within stated tolerances (README, *Validation*). Performance work follows the
 [`measuring-performance`](https://github.com/curiosity-ai/PaddleOCR/tree/main/.claude/skills/measuring-performance)
 skill of the sibling port; the figures are in the README's *Speed* section.
 
 ## Publishing
 
 `.devops/azure-pipelines.yml`, on every push to `main` (no path filter): CalVer `yy.M.<buildId % 65536>` stamped on every
-package via `/p:Version`, `windows-latest`, .NET 10 and 11 SDKs, the `nuget-curiosity-org` service connection. It packs
+package via `/p:Version`, `windows-latest`, the .NET 11 SDK, the `nuget-curiosity-org` service connection. It packs
 `NanoOCR`, `NanoOCR.Models`, `NanoOCR.Cli` and `PicoOCR`, `PicoOCR.Cli`; both tools are RID-specific (`dotnet pack`
 writes a pointer package and one `<id>.<rid>` package per runtime), and the pipeline pushes everything else first and the
 two pointer packages last. Checked-in `<Version>` values are placeholders for local builds. NuGet READMEs: the root

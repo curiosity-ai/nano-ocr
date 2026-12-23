@@ -2,8 +2,9 @@ NanoOCR
 Copyright (c) 2026 Curiosity GmbH
 
 This repository's root (everything outside pico/) is NanoOCR, licensed under the Apache License 2.0
-(LICENSE): the code and every model it ships. pico/ is PicoOCR, with its own LICENSE and NOTICE terms
-(pico/LICENSE for its code, pico/MODEL_LICENSE for its model weights); nothing below applies to it.
+(LICENSE): the code and every model it ships, but for the part derived from PDFium (BSD-3-Clause, below). pico/ is PicoOCR, with its own LICENSE and NOTICE terms
+(pico/LICENSE for its code, pico/MODEL_LICENSE for its model weights, pico/THIRD-PARTY-NOTICES.txt);
+nothing below applies to it but the sections on PDFium and X-Ray.Pdf.
 
 ======================================================================
 Myna OCR (the pipeline NanoOCR ports)
@@ -48,3 +49,45 @@ Apache License 2.0; Indra OCR's code is Apache-2.0 too): the OpenCV-exact image 
 interpreter's design and kernels, the PaddleOCR-style markdown writer (itself following PaddleX's
 MarkdownConverter, Apache-2.0), the page classifier and router. None of PicoOCR's Indra model weights
 (OpenRAIL-M) are part of NanoOCR.
+
+======================================================================
+PDFium (src/NanoOcr/Pdf/TextPage.cs, WebLinks.cs and parts of PageContent.cs, FontFacts.cs, Geometry.cs)
+======================================================================
+
+The way a PDF page's text is read is a C# port of parts of PDFium (https://pdfium.googlesource.com/pdfium,
+revision chromium/6462: CPDF_TextPage, CPDF_LinkExtract and what they need). No PDFium binary is used or shipped.
+
+    Copyright 2014 The PDFium Authors
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+    * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+    copyright notice, this list of conditions and the following disclaimer
+    in the documentation and/or other materials provided with the
+    distribution.
+    * Neither the name of Google Inc. nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+======================================================================
+X-Ray.Pdf (NuGet dependency)
+======================================================================
+
+PDFs are parsed and drawn by X-Ray.Pdf (https://github.com/curiosity-ai/x-ray-others), MIT AND BSD-3-Clause AND
+Apache-2.0 AND OFL-1.1 AND IJG; its package carries its licences.

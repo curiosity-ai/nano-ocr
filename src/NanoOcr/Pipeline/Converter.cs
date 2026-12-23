@@ -17,13 +17,10 @@ namespace NanoOcr;
 /// enabling its stage: refine.onnx, orient.onnx, wordgraph (multi-task), tab.onnx, order.onnx, glyphtree, the formula
 /// models (formdet / mathenc / mathdec + mathv1.json), shrike.json (strike / underline marks).
 /// <para>Every option has its default (Python's environment variables are constants here). A Converter is not
-/// thread-safe; use one per thread. pdfium is re-initialised for each PDF that is opened while no other is open, so a
-/// page reads the same whatever was read before it.</para>
+/// thread-safe; use one per thread. A page reads the same whatever was read before it.</para>
 /// </summary>
 public sealed partial class Converter
 {
-    private static int _openDocs;   // _OPEN_DOCS
-    private static readonly Lock OpenLock = new();
 
     private readonly ModelProvider _models;
     private readonly int _threads;
@@ -31,7 +28,6 @@ public sealed partial class Converter
     private bool _pageMathy;                     // mathread.PAGE_MATHY
     private InlineState? _inl;                   // self._inl
     private bool _mirrored;                      // self._mirrored
-    private (double W, double H) _pageSize;      // pdfpage.PAGE_SIZES for the page just loaded
     private (float[][] Hr, float[][] Vr, double Unit)? _frameRules;   // the frame's ruling lines (NanoOcrOptions.TableQuality)
     private global::NanoOcr.Tables.PageTableEvidence? _frameTables;                      // the frame's page-level table signals (the same)
     private GrayImage? _lastImage;               // the PDF page just rendered (NanoOcrOptions.KeepImages)
@@ -152,7 +148,7 @@ public sealed partial class Converter
                 page = PageFromImage(frames[i]);
                 page.Dpi = dpi;
                 if (Options.KeepImages) page.Image = frames[i];
-                if (Marks is not null) RunMarks(path, i, page, false);
+                if (Marks is not null) RunMarks(i, page, null);
             }
 
             yield return (i, page);
@@ -161,40 +157,14 @@ public sealed partial class Converter
 
     private IEnumerable<(int Index, Page Page)> ConvertPdf(string path, int maxPages)
     {
-        Pdf.PdfDocument pdf;
-        lock (OpenLock)
+        using Pdf.PdfDocument pdf = Pdf.PdfDocument.Open(path);
+        int n = pdf.PageCount;
+        if (maxPages > 0) n = System.Math.Min(n, maxPages);
+        for (int i = 0; i < n; i++)
         {
-            pdf = Pdf.PdfDocument.Open(path, freshLibrary: _openDocs == 0);
-            _openDocs++;
-        }
-
-        try
-        {
-            int n = pdf.PageCount;
-            if (maxPages > 0) n = System.Math.Min(n, maxPages);
-            for (int i = 0; i < n; i++)
-            {
-                Page page;
-                using (Parallelism.Use(_threads > 0 ? _threads : Environment.ProcessorCount))
-                {
-                    page = PageFromPdf(pdf, i);
-                    if (Options.KeepImages) page.Image = _lastImage;
-                    _lastImage = null;
-                    var (wPt, hPt) = _pageSize;
-                    page.Dpi = 72.0 * System.Math.Max(page.Width, page.Height) / System.Math.Max(System.Math.Max(wPt, hPt), 1e-6);
-                    if (Marks is not null) RunMarks(path, i, page, true);
-                }
-
-                yield return (i, page);
-            }
-        }
-        finally
-        {
-            lock (OpenLock)
-            {
-                pdf.Dispose();
-                _openDocs--;
-            }
+            Page page;
+            using (Parallelism.Use(_threads > 0 ? _threads : Environment.ProcessorCount)) page = ReadPdfPage(pdf, i);
+            yield return (i, page);
         }
     }
 
@@ -216,19 +186,14 @@ public sealed partial class Converter
     /// <c>_marks</c>: struck-through and underlined words wrapped in &lt;s&gt; / &lt;u&gt; in the page HTML (text-layer
     /// pages of PDFs only: the scan path is off by default). A failure leaves the page unmarked.
     /// </summary>
-    private void RunMarks(string src, int index, Page page, bool pdf)
+    private void RunMarks(int index, Page page, ShrikeRaw? raw)
     {
         long t0 = Stopwatch.GetTimestamp();
         try
         {
             double k = 72.0 / (page.Dpi >= 30 ? page.Dpi : 200.0);
             List<ShrikeSpan> spans = [];
-            if (pdf && page.Source != "ocr")
-            {
-                // shrike opens the file again (a second document in the same pdfium library), as Python's detect() does
-                using var doc = Pdf.PdfDocument.Open(src);
-                spans = ShrikeDetect.DetectText(index, ShrikeExtract.ExtractPage(doc, index), Marks!);
-            }
+            if (raw is not null && page.Source != "ocr") spans = ShrikeDetect.DetectText(index, ShrikeExtract.ExtractPage(raw), Marks!);
 
             var fb = new List<float[]>();
             foreach (Seg sg in page.Segs) if (sg.Text.Contains('$')) fb.Add(sg.Box);

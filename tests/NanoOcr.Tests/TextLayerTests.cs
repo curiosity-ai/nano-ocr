@@ -9,7 +9,12 @@ namespace NanoOcr.Tests;
 /// rotated variants — the rendered bitmap, the characters and every per-page field of <c>pdfpage.load_page</c>,
 /// <c>turn</c> by 1-3 quarters, <c>textlines.words</c> / <c>segments</c>, <c>page_from_pdf</c>'s text-layer helpers in its
 /// order, and <c>shrike.extract.extract_page</c>; plus 400 synthetic character layers for the branches the corpus does
-/// not reach. Everything is compared exactly: floats bit for bit (same pdfium binary, same float64 / float32 arithmetic).
+/// not reach.
+/// <para>Python reads PDFs with PDFium and this port with X-Ray.Pdf. The characters, their order, fonts, flags, weights, colours and
+/// quarters, the words and segments made of them, the rules, check boxes and images are compared exactly. What a renderer decides is
+/// compared within a tolerance: glyph boxes (<see cref="BoxPx"/>: the corpus sets its text in standard fonts it does not embed, so the
+/// outlines are those of each side's stand-in), positions (<see cref="PosPx"/>: float32 matrices composed in another order) and
+/// the drawn page (<see cref="CompareGray"/>). The synthetic layers involve no PDF: exact, floats bit for bit.</para>
 /// </summary>
 public class TextLayerTests
 {
@@ -83,21 +88,36 @@ public class TextLayerTests
 
     private static double D(JsonElement e) => e.ValueKind == JsonValueKind.Null ? double.NaN : e.GetDouble();
 
-    private sealed class Diffs(string where)
+    // the largest deviation a glyph's box may have, in pixels at 200 dpi (1.4 pt; the median is under 0.3 px)
+    private const double BoxPx = 4;
+
+    // origins, rules, images, sizes: the same arithmetic up to the last bits of float32
+    private const double PosPx = 1e-3;
+
+    // the drawn page: the largest difference of a 16 x 16 block's mean, the share of pixels off by more than half the scale
+    private const double GrayBlock = 40, GrayFar = 0.005;
+
+    /// <param name="where">Names the page in a difference.</param>
+    /// <param name="box">How far a glyph box may be off.</param>
+    /// <param name="pos">How far any other coordinate may be off.</param>
+    private sealed class Diffs(string where, double box = 0, double pos = 0)
     {
         public readonly List<string> Items = [];
+
+        public double Box => box;
+        public double Pos => pos;
 
         public void Eq<T>(string what, T want, T got)
         {
             if (!EqualityComparer<T>.Default.Equals(want, got)) Items.Add($"{where} {what}: want {want}, got {got}");
         }
 
-        public void F(string what, double want, double got)
+        public void F(string what, double want, double got, double within = 0)
         {
-            if (!(want.Equals(got) || (double.IsNaN(want) && double.IsNaN(got)))) Items.Add($"{where} {what}: want {want:R}, got {got:R}");
+            if (!(want.Equals(got) || (double.IsNaN(want) && double.IsNaN(got)) || Math.Abs(want - got) <= within)) Items.Add($"{where} {what}: want {want:R}, got {got:R}");
         }
 
-        public void Rows(string what, JsonElement want, IReadOnlyList<float[]> got)
+        public void Rows(string what, JsonElement want, IReadOnlyList<float[]> got, double within = 0)
         {
             Eq(what + ".len", want.GetArrayLength(), got.Count);
             int i = 0;
@@ -105,7 +125,7 @@ public class TextLayerTests
             {
                 if (i >= got.Count) break;
                 int k = 0;
-                foreach (JsonElement v in r.EnumerateArray()) F($"{what}[{i}][{k}]", D(v), got[i][k++]);
+                foreach (JsonElement v in r.EnumerateArray()) F($"{what}[{i}][{k}]", D(v), got[i][k++], within);
                 i++;
             }
         }
@@ -122,14 +142,14 @@ public class TextLayerTests
             }
         }
 
-        public void Floats(string what, JsonElement want, IReadOnlyList<float> got)
+        public void Floats(string what, JsonElement want, IReadOnlyList<float> got, double within = 0)
         {
             Eq(what + ".len", want.GetArrayLength(), got.Count);
             int i = 0;
             foreach (JsonElement v in want.EnumerateArray())
             {
                 if (i >= got.Count) break;
-                F($"{what}[{i}]", D(v), got[i]);
+                F($"{what}[{i}]", D(v), got[i], within);
                 i++;
             }
         }
@@ -140,9 +160,9 @@ public class TextLayerTests
     private static void CompareChars(Diffs d, JsonElement w, Chars c)
     {
         d.Vec("text", w.GetProperty("text"), c.Text, Str);
-        d.Rows("loose", w.GetProperty("loose"), c.Loose);
-        d.Rows("tight", w.GetProperty("tight"), c.Tight);
-        d.Floats("size", w.GetProperty("size"), c.Size);
+        d.Rows("loose", w.GetProperty("loose"), c.Loose, d.Box);
+        d.Rows("tight", w.GetProperty("tight"), c.Tight, d.Box);
+        d.Floats("size", w.GetProperty("size"), c.Size, d.Pos);
         d.Vec("quarter", w.GetProperty("quarter"), c.Quarter.Select(q => (int)q).ToList(), e => e.GetInt32());
         d.Vec("generated", w.GetProperty("generated"), c.Generated, e => e.GetBoolean());
         d.Vec("weight", w.GetProperty("weight"), c.Weight.Select(q => (int)q).ToList(), e => e.GetInt32());
@@ -151,7 +171,7 @@ public class TextLayerTests
         d.Eq("unmapped_math", w.GetProperty("unmapped_math").GetInt32(), c.UnmappedMath);
         d.Vec("font", w.GetProperty("font"), c.Font, Str);
         d.Vec("flags", w.GetProperty("flags"), c.Flags, e => e.GetInt32());
-        d.Rows("origin", w.GetProperty("origin"), c.Origin);
+        d.Rows("origin", w.GetProperty("origin"), c.Origin, d.Pos);
         d.Vec("fill", w.GetProperty("fill"), c.Fill, e => e.GetInt32());
     }
 
@@ -159,20 +179,20 @@ public class TextLayerTests
     {
         d.Eq("h", w.GetProperty("h").GetInt32(), p.Gray.Height);
         d.Eq("w", w.GetProperty("w").GetInt32(), p.Gray.Width);
-        d.F("scale", w.GetProperty("scale").GetDouble(), p.Scale);
+        d.F("scale", w.GetProperty("scale").GetDouble(), p.Scale, d.Pos);
         d.Eq("rotation", w.GetProperty("rotation").GetInt32(), p.Rotation);
-        d.F("image_area", w.GetProperty("image_area").GetDouble(), p.ImageArea);
+        d.F("image_area", w.GetProperty("image_area").GetDouble(), p.ImageArea, d.Pos);
         JsonElement ib = w.GetProperty("image_box");
         d.Eq("image_box null", ib.ValueKind == JsonValueKind.Null, p.ImageBox is null);
         if (ib.ValueKind != JsonValueKind.Null && p.ImageBox is not null)
-            for (int k = 0; k < 4; k++) d.F($"image_box[{k}]", ib[k].GetDouble(), p.ImageBox[k]);
+            for (int k = 0; k < 4; k++) d.F($"image_box[{k}]", ib[k].GetDouble(), p.ImageBox[k], d.Pos);
         JsonElement ibs = w.GetProperty("image_boxes");
         d.Eq("image_boxes.len", ibs.GetArrayLength(), p.ImageBoxes.Count);
         for (int i = 0; i < Math.Min(ibs.GetArrayLength(), p.ImageBoxes.Count); i++)
-            for (int k = 0; k < 4; k++) d.F($"image_boxes[{i}][{k}]", ibs[i][k].GetDouble(), p.ImageBoxes[i][k]);
-        d.Rows("rules", w.GetProperty("rules"), p.Rules);
+            for (int k = 0; k < 4; k++) d.F($"image_boxes[{i}][{k}]", ibs[i][k].GetDouble(), p.ImageBoxes[i][k], d.Pos);
+        d.Rows("rules", w.GetProperty("rules"), p.Rules, d.Pos);
         d.Vec("rule_fill", w.GetProperty("rule_fill"), p.RuleFill, e => e.GetInt32());
-        d.Rows("vrules", w.GetProperty("vrules"), p.VRules);
+        d.Rows("vrules", w.GetProperty("vrules"), p.VRules, d.Pos);
         d.Vec("vrule_fill", w.GetProperty("vrule_fill"), p.VRuleFill, e => e.GetInt32());
         d.Eq("turned", w.GetProperty("turned").GetInt32(), p.Turned);
         JsonElement cb = w.GetProperty("checkboxes");
@@ -181,7 +201,7 @@ public class TextLayerTests
         {
             Checkbox c = p.Checkboxes[i];
             double[] got = [c.X0, c.Y0, c.X1, c.Y1];
-            for (int k = 0; k < 4; k++) d.F($"checkboxes[{i}][{k}]", cb[i][k].GetDouble(), got[k]);
+            for (int k = 0; k < 4; k++) d.F($"checkboxes[{i}][{k}]", cb[i][k].GetDouble(), got[k], d.Pos);
             JsonElement st = cb[i][4];
             d.Eq($"checkboxes[{i}].state", st.ValueKind == JsonValueKind.Null ? (bool?)null : st.GetBoolean(), c.State);
         }
@@ -199,9 +219,9 @@ public class TextLayerTests
             TextLines.Word g = got[i];
             string p = $"{what}[{i}]";
             d.Eq(p + ".text", Str(e.GetProperty("text")), g.Text);
-            d.Rows(p + ".box", JsonDocument.Parse($"[{e.GetProperty("box").GetRawText()}]").RootElement, [g.Box]);
-            d.Rows(p + ".loose", JsonDocument.Parse($"[{e.GetProperty("loose").GetRawText()}]").RootElement, [g.Loose]);
-            d.F(p + ".size", e.GetProperty("size").GetDouble(), g.Size);
+            d.Rows(p + ".box", JsonDocument.Parse($"[{e.GetProperty("box").GetRawText()}]").RootElement, [g.Box], d.Box);
+            d.Rows(p + ".loose", JsonDocument.Parse($"[{e.GetProperty("loose").GetRawText()}]").RootElement, [g.Loose], d.Box);
+            d.F(p + ".size", e.GetProperty("size").GetDouble(), g.Size, d.Pos);
             d.F(p + ".bold", e.GetProperty("bold").GetDouble(), g.Bold);
             d.Eq(p + ".quarter", e.GetProperty("quarter").GetInt32(), g.Quarter);
             d.Vec(p + ".chars", e.GetProperty("chars"), g.Chars, x => x.GetInt32());
@@ -219,9 +239,9 @@ public class TextLayerTests
             TextLines.Segment g = got[i];
             string p = $"{what}[{i}]";
             d.Eq(p + ".text", Str(e.GetProperty("text")), g.Text);
-            d.Rows(p + ".box", JsonDocument.Parse($"[{e.GetProperty("box").GetRawText()}]").RootElement, [g.Box]);
-            d.Rows(p + ".loose", JsonDocument.Parse($"[{e.GetProperty("loose").GetRawText()}]").RootElement, [g.Loose]);
-            d.F(p + ".size", e.GetProperty("size").GetDouble(), g.Size);
+            d.Rows(p + ".box", JsonDocument.Parse($"[{e.GetProperty("box").GetRawText()}]").RootElement, [g.Box], d.Box);
+            d.Rows(p + ".loose", JsonDocument.Parse($"[{e.GetProperty("loose").GetRawText()}]").RootElement, [g.Loose], d.Box);
+            d.F(p + ".size", e.GetProperty("size").GetDouble(), g.Size, d.Pos);
             d.F(p + ".bold", e.GetProperty("bold").GetDouble(), g.Bold);
             d.Eq(p + ".quarter", e.GetProperty("quarter").GetInt32(), g.Quarter);
             d.Eq(p + ".line", e.GetProperty("line").GetInt32(), g.Line);
@@ -232,7 +252,7 @@ public class TextLayerTests
 
     private static RenderedPage Load(string pdf, int index)
     {
-        using PdfDocument doc = PdfDocument.Open(pdf, freshLibrary: true);
+        using PdfDocument doc = PdfDocument.Open(pdf);
         return PdfPage.LoadPage(doc, index);
     }
 
@@ -244,20 +264,40 @@ public class TextLayerTests
         (string dir, string pdf, int index) = Page(id);
         RenderedPage pg = Load(pdf, index);
         JsonElement want = Json(Path.Combine(dir, "page.json"));
-        var d = new Diffs(id);
+        var d = new Diffs(id, BoxPx, PosPx);
         ComparePage(d, want, pg);
         d.F("page_size.w", want.GetProperty("page_size")[0].GetDouble(), pg.PageSize.Width);
         d.F("page_size.h", want.GetProperty("page_size")[1].GetDouble(), pg.PageSize.Height);
         byte[] gray = File.ReadAllBytes(Path.Combine(dir, "gray.bin"));
         d.Eq("gray.bytes", gray.Length, pg.Gray.Width * pg.Gray.Height);
-        if (gray.Length == pg.Gray.Width * pg.Gray.Height)
+        if (gray.Length == pg.Gray.Width * pg.Gray.Height) CompareGray(d, gray, pg.Gray);
+        d.Check();
+    }
+
+    // Two renderers smooth an edge differently, so pixels are compared as the models see them: by the mean of each 16 x 16 block
+    // (a stand-in font's letters are not the other's), and by how much of the page is far off.
+    private static void CompareGray(Diffs d, byte[] want, Imaging.GrayImage got)
+    {
+        const int block = 16;
+        int w = got.Width, h = got.Height, far = 0;
+        double worst = 0;
+        for (int y = 0; y < h; y += block)
+        for (int x = 0; x < w; x += block)
         {
-            int bad = 0;
-            for (int i = 0; i < gray.Length; i++) if (gray[i] != pg.Gray.Pixels[i]) bad++;
-            d.Eq("gray differing pixels", 0, bad);
+            int sum = 0, n = 0;
+            for (int v = y; v < Math.Min(y + block, h); v++)
+            for (int u = x; u < Math.Min(x + block, w); u++, n++)
+            {
+                int diff = want[v * w + u] - got.Pixels[v * w + u];
+                sum += diff;
+                if (Math.Abs(diff) > 128) far++;
+            }
+
+            worst = Math.Max(worst, Math.Abs((double)sum / n));
         }
 
-        d.Check();
+        if (worst > GrayBlock) d.Items.Add($"gray: a block's mean differs by {worst:F1}");
+        if (far > GrayFar * w * h) d.Items.Add($"gray: {100.0 * far / w / h:F2}% of the pixels differ by more than half the scale");
     }
 
     [Theory]
@@ -266,20 +306,19 @@ public class TextLayerTests
     {
         (string dir, string pdf, int index) = Page(id);
         RenderedPage pg = Load(pdf, index);
-        var d = new Diffs(id);
+        var d = new Diffs(id, BoxPx, PosPx);
         for (int k = 1; k <= 3; k++)
         {
             JsonElement want = Json(Path.Combine(dir, $"turn{k}.json"));
             RenderedPage t = PdfPage.Turn(pg, k);
-            var dk = new Diffs($"{id} turn{k}");
+            var dk = new Diffs($"{id} turn{k}", BoxPx, PosPx);
             ComparePage(dk, want, t);
             List<TextLines.Word> ws = TextLines.Words(t.Chars);
             CompareWords(dk, "words", want.GetProperty("words"), ws);
             CompareSegments(dk, "segments", want.GetProperty("segments"), TextLines.Segments(ws));
             d.Items.AddRange(dk.Items);
             // the turned image is np.rot90 of the rendered one
-            byte[] gray = File.ReadAllBytes(Path.Combine(dir, "gray.bin"));
-            GrayImage0Check(d, k, gray, pg, t);
+            GrayImage0Check(d, k, pg.Gray.Pixels, pg, t);
         }
 
         d.Check();
@@ -305,7 +344,7 @@ public class TextLayerTests
         JsonElement want = Json(Path.Combine(dir, "layer.json"));
         RenderedPage pg = Load(pdf, index);
         Chars ch = pg.Chars;
-        var d = new Diffs(id);
+        var d = new Diffs(id, BoxPx, PosPx);
         Render.Vocab = Vocab.Value;
         try
         {
@@ -313,8 +352,8 @@ public class TextLayerTests
             JsonElement w = want.GetProperty("after_cmex");
             d.Vec("cmex.text", w.GetProperty("text"), ch.Text, Str);
             d.Vec("cmex.invisible", w.GetProperty("invisible"), ch.Invisible, e => e.GetBoolean());
-            d.Rows("cmex.tight", w.GetProperty("tight"), ch.Tight);
-            d.Rows("cmex.loose", w.GetProperty("loose"), ch.Loose);
+            d.Rows("cmex.tight", w.GetProperty("tight"), ch.Tight, d.Box);
+            d.Rows("cmex.loose", w.GetProperty("loose"), ch.Loose, d.Box);
             List<int> od = LayerFixes.OverlayDups(ch);
             d.Vec("overlay", want.GetProperty("overlay"), od, e => e.GetInt32());
             foreach (int i in od) ch.Invisible[i] = true;
@@ -371,14 +410,14 @@ public class TextLayerTests
         ShrikePage got;
         using (PdfDocument doc = PdfDocument.Open(pdf))
             got = ShrikeExtract.ExtractPage(doc, index);
-        var d = new Diffs(id);
+        var d = new Diffs(id, BoxPx, PosPx);
         CompareShrike(d, want, got);
         // the raw path (answers kept by load_page) gives the same page
-        using (PdfDocument doc = PdfDocument.Open(pdf, freshLibrary: true))
+        using (PdfDocument doc = PdfDocument.Open(pdf))
         {
             RenderedPage pg = PdfPage.LoadPage(doc, index, keepShrikeRaw: true);
             Assert.NotNull(pg.Chars.ShrikeRaw);
-            var dr = new Diffs(id + " raw");
+            var dr = new Diffs(id + " raw", BoxPx, PosPx);
             CompareShrike(dr, want, ShrikeExtract.ExtractPage(pg.Chars.ShrikeRaw!));
             d.Items.AddRange(dr.Items);
         }
@@ -396,11 +435,11 @@ public class TextLayerTests
             ShrikeWord g = got.Words[i];
             string p = $"word[{i}]";
             d.Eq(p + ".text", Str(e.GetProperty("text")), g.Text);
-            d.F(p + ".x0", e.GetProperty("x0").GetDouble(), g.X0);
-            d.F(p + ".y0", e.GetProperty("y0").GetDouble(), g.Y0);
-            d.F(p + ".x1", e.GetProperty("x1").GetDouble(), g.X1);
-            d.F(p + ".y1", e.GetProperty("y1").GetDouble(), g.Y1);
-            d.F(p + ".size", e.GetProperty("size").GetDouble(), g.Size);
+            d.F(p + ".x0", e.GetProperty("x0").GetDouble(), g.X0, d.Box);
+            d.F(p + ".y0", e.GetProperty("y0").GetDouble(), g.Y0, d.Box);
+            d.F(p + ".x1", e.GetProperty("x1").GetDouble(), g.X1, d.Box);
+            d.F(p + ".y1", e.GetProperty("y1").GetDouble(), g.Y1, d.Box);
+            d.F(p + ".size", e.GetProperty("size").GetDouble(), g.Size, d.Pos);
             d.Eq(p + ".color", (e.GetProperty("color")[0].GetInt32(), e.GetProperty("color")[1].GetInt32(), e.GetProperty("color")[2].GetInt32()), g.Color);
             d.Eq(p + ".line", e.GetProperty("line").GetInt32(), g.Line);
             d.Eq(p + ".link", e.GetProperty("link").GetBoolean(), g.Link);
@@ -411,8 +450,8 @@ public class TextLayerTests
             d.Eq(p + ".chars.len", cs.GetArrayLength(), g.Chars.Count);
             for (int k = 0; k < Math.Min(cs.GetArrayLength(), g.Chars.Count); k++)
             {
-                d.F($"{p}.chars[{k}].x0", cs[k][0].GetDouble(), g.Chars[k].X0);
-                d.F($"{p}.chars[{k}].x1", cs[k][1].GetDouble(), g.Chars[k].X1);
+                d.F($"{p}.chars[{k}].x0", cs[k][0].GetDouble(), g.Chars[k].X0, d.Box);
+                d.F($"{p}.chars[{k}].x1", cs[k][1].GetDouble(), g.Chars[k].X1, d.Box);
             }
         }
 
@@ -423,22 +462,22 @@ public class TextLayerTests
             JsonElement e = rs[i];
             ShrikeRule g = got.Rules[i];
             string p = $"rule[{i}]";
-            d.F(p + ".x0", e.GetProperty("x0").GetDouble(), g.X0);
-            d.F(p + ".y0", e.GetProperty("y0").GetDouble(), g.Y0);
-            d.F(p + ".x1", e.GetProperty("x1").GetDouble(), g.X1);
-            d.F(p + ".y1", e.GetProperty("y1").GetDouble(), g.Y1);
-            d.F(p + ".thick", e.GetProperty("thick").GetDouble(), g.Thick);
+            d.F(p + ".x0", e.GetProperty("x0").GetDouble(), g.X0, d.Pos);
+            d.F(p + ".y0", e.GetProperty("y0").GetDouble(), g.Y0, d.Pos);
+            d.F(p + ".x1", e.GetProperty("x1").GetDouble(), g.X1, d.Pos);
+            d.F(p + ".y1", e.GetProperty("y1").GetDouble(), g.Y1, d.Pos);
+            d.F(p + ".thick", e.GetProperty("thick").GetDouble(), g.Thick, d.Pos);
             d.Eq(p + ".color", (e.GetProperty("color")[0].GetInt32(), e.GetProperty("color")[1].GetInt32(), e.GetProperty("color")[2].GetInt32()), g.Color);
             d.Eq(p + ".kind", e.GetProperty("kind").GetString(), g.Kind);
             d.Eq(p + ".dash", e.GetProperty("dash").GetInt32(), g.Dash);
         }
 
-        d.F("wh.w", want.GetProperty("wh")[0].GetDouble(), got.Width);
-        d.F("wh.h", want.GetProperty("wh")[1].GetDouble(), got.Height);
+        d.F("wh.w", want.GetProperty("wh")[0].GetDouble(), got.Width, d.Pos);
+        d.F("wh.h", want.GetProperty("wh")[1].GetDouble(), got.Height, d.Pos);
         JsonElement im = want.GetProperty("images");
         d.Eq("images.len", im.GetArrayLength(), got.Images.Count);
         for (int i = 0; i < Math.Min(im.GetArrayLength(), got.Images.Count); i++)
-            for (int k = 0; k < 4; k++) d.F($"images[{i}][{k}]", im[i][k].GetDouble(), k switch { 0 => got.Images[i].X0, 1 => got.Images[i].Y0, 2 => got.Images[i].X1, _ => got.Images[i].Y1 });
+            for (int k = 0; k < 4; k++) d.F($"images[{i}][{k}]", im[i][k].GetDouble(), k switch { 0 => got.Images[i].X0, 1 => got.Images[i].Y0, 2 => got.Images[i].X1, _ => got.Images[i].Y1 }, d.Pos);
         d.Eq("n_visible_chars", want.GetProperty("n_visible_chars").GetInt32(), got.NVisibleChars);
     }
 

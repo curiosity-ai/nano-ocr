@@ -1,6 +1,7 @@
 <Project>
+  <Import Project="../XRayPdf.props" />
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <LangVersion>preview</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -41,13 +42,16 @@
     <PropertyGroup>
       <PicoLicenseFile>$(IntermediateOutputPath)LICENSE.txt</PicoLicenseFile>
       <PicoLicenseText>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)LICENSE'))</PicoLicenseText>
+      <PicoNoticesText>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)THIRD-PARTY-NOTICES.txt'))</PicoNoticesText>
       <PicoModelLicenseText>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)MODEL_LICENSE'))</PicoModelLicenseText>
     </PropertyGroup>
     <ItemGroup>
-      <PicoLicenseLine Include="PicoOCR: the code is licensed under the Apache License 2.0 (first part below). The Indra OCR model weights embedded in the PicoOCR package are licensed by Datalab under the modified AI Pubs Open RAIL-M license (second part below), which restricts their use." />
+      <PicoLicenseLine Include="PicoOCR: the code is licensed under the Apache License 2.0 (first part below). The Indra OCR model weights embedded in the PicoOCR package are licensed by Datalab under the modified AI Pubs Open RAIL-M license (second part below), which restricts their use. A part of the code derives from PDFium (BSD-3-Clause, third part)." />
       <PicoLicenseLine Include="$([MSBuild]::Escape('$(PicoLicenseText)'))" />
       <PicoLicenseLine Include="===============================================================================" />
       <PicoLicenseLine Include="$([MSBuild]::Escape('$(PicoModelLicenseText)'))" />
+      <PicoLicenseLine Include="===============================================================================" />
+      <PicoLicenseLine Include="$([MSBuild]::Escape('$(PicoNoticesText)'))" />
     </ItemGroup>
     <WriteLinesToFile File="$(PicoLicenseFile)" Lines="@(PicoLicenseLine)" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
